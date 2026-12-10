@@ -1,0 +1,11 @@
+.env
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+node_modules/
+frontend/dist/
+# media files are local-only; keep folder structure
+data/authentic/*
+data/fake/*
+!data/**/.gitkeep
