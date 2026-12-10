@@ -1,0 +1,29 @@
+[project]
+name = "xpose-backend"
+version = "0.1.0"
+description = "Xpose: autonomous deepfake & AI-disinformation detection agent (sandbox)"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "pydantic>=2.7",
+    "pydantic-settings>=2.3",
+    "pymongo>=4.10",
+    "httpx>=0.27",
+]
+
+[dependency-groups]
+dev = [
+    "httpx2>=2.18.1",
+    "pytest>=8.0",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+markers = [
+    "integration: requires a running MongoDB (skipped automatically if unreachable)",
+]
