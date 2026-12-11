@@ -58,7 +58,10 @@ async def ping() -> bool:
 async def ensure_indexes(db: AsyncDatabase | None = None) -> None:
     db = db if db is not None else get_db()
     await db[Collections.POSTS].create_index([("post_id", ASCENDING)], unique=True)
-    await db[Collections.POSTS].create_index([("pipeline_status", ASCENDING)])
+    await db[Collections.POSTS].create_index(
+        [("pipeline_status", ASCENDING), ("ingested_at", ASCENDING)]
+    )
+    await db[Collections.POSTS].create_index([("ingested_at", ASCENDING)])
     await db[Collections.AGENT_LOGS].create_index(
         [("post_id", ASCENDING), ("step_sequence", ASCENDING)]
     )

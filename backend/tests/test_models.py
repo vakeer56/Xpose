@@ -94,6 +94,6 @@ def test_all_app_modules_import():
         "app.main", "app.config", "app.db", "app.models", "app.llm",
         "app.watcher", "app.triage", "app.orchestrator", "app.verdict",
         "simulator.run", "simulator.manifest", "scripts.validate_manifest", "app.tools.metadata", "app.tools.provenance",
-        "app.tools.classifier", "app.tools.claim_check", "eval.schemas",
+        "app.tools.classifier", "app.tools.claim_check", "eval.schemas", "eval.tune_triage",
     ]:
         importlib.import_module(name)

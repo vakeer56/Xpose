@@ -1,6 +1,6 @@
 from fastapi.testclient import TestClient
 
-from app import db, main
+from app import db, main, watcher
 
 
 def test_health_ok_with_db(monkeypatch):
@@ -12,6 +12,7 @@ def test_health_ok_with_db(monkeypatch):
 
     monkeypatch.setattr(db, "ping", fake_ping)
     monkeypatch.setattr(db, "ensure_indexes", noop)
+    monkeypatch.setattr(watcher, "run_loop", noop)
     with TestClient(main.app) as client:
         r = client.get("/health")
     assert r.status_code == 200
@@ -22,7 +23,11 @@ def test_health_reports_db_unavailable(monkeypatch):
     async def fake_ping():
         return False
 
+    async def noop(*a, **k):
+        return None
+
     monkeypatch.setattr(db, "ping", fake_ping)
+    monkeypatch.setattr(watcher, "run_loop", noop)
     with TestClient(main.app) as client:
         r = client.get("/health")
     assert r.status_code == 200

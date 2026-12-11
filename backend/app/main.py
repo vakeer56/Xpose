@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI
 
-from app import db
+from app import db, watcher
 from app.config import get_settings
 from app.models import HealthResponse
+from app.triage import TriageConfig
 
 log = logging.getLogger("xpose")
 
@@ -23,8 +25,29 @@ async def lifespan(app: FastAPI):
         log.info("Connected to MongoDB at %s (db=%s)", settings.mongo_uri, settings.mongo_db)
     else:
         log.warning("MongoDB unreachable at %s; starting anyway", settings.mongo_uri)
-    yield
-    await db.close()
+
+    stop_event = asyncio.Event()
+    watcher_task: asyncio.Task[None] | None = None
+    if settings.watcher_enabled:
+        watcher_task = asyncio.create_task(
+            watcher.run_loop(
+                db.get_db(settings),
+                config=TriageConfig.from_settings(settings),
+                poll_interval_s=settings.watcher_poll_interval_s,
+                batch_size=settings.watcher_batch_size,
+                stop_event=stop_event,
+            ),
+            name="xpose-watcher",
+        )
+    try:
+        yield
+    finally:
+        if watcher_task is not None:
+            stop_event.set()
+            watcher_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await watcher_task
+        await db.close()
 
 
 app = FastAPI(title="Xpose", version="0.1.0", lifespan=lifespan)

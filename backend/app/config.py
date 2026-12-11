@@ -4,6 +4,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -35,6 +36,23 @@ class Settings(BaseSettings):
 
     # Data
     data_dir: Path = REPO_ROOT / "data"
+
+    # Watcher loop
+    watcher_enabled: bool = True
+    watcher_poll_interval_s: float = Field(default=1.0, gt=0.0)
+    watcher_batch_size: int = Field(default=50, ge=1)
+
+    # Triage scoring (see app/triage.py)
+    triage_threshold: float = Field(default=0.38, ge=0.0, le=1.0)
+    triage_weight_source: float = Field(default=0.35, ge=0.0)
+    triage_weight_media: float = Field(default=0.40, ge=0.0)
+    triage_weight_virality: float = Field(default=0.25, ge=0.0)
+    triage_safeguard_knee: float = Field(default=0.50, ge=0.0, lt=1.0)
+    triage_safeguard_slope: float = Field(default=1.30, ge=0.0)
+    triage_burst_window_s: float = Field(default=30.0, ge=0.0)
+    triage_burst_gap_s: float = Field(default=2.5, ge=0.0)
+    triage_dimension_cap: float = Field(default=0.08, ge=0.0, le=0.25)
+    triage_caption_urgency_cap: float = Field(default=0.10, ge=0.0, le=0.25)
 
 
 @lru_cache
