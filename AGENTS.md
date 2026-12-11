@@ -43,3 +43,32 @@
 - Wait for my approval at architectural decision points.
 - Stop and ask when requirements are ambiguous.
 - I retain final authority over all technical decisions.
+
+## 8. Repo Layout
+Supersedes the layout in PROJECT_BRIEF.md where they differ.
+
+```
+backend/
+  app/                 # agent code: MUST NOT read labels or import simulator/ or eval/
+    main.py            # FastAPI app
+    config.py
+    db.py
+    models.py          # pydantic schemas
+    watcher.py         # polling loop
+    triage.py
+    orchestrator.py
+    verdict.py         # fusion, calibration, abstain
+    tools/             # metadata.py, provenance.py, classifier.py, claim_check.py
+    llm.py             # provider wrapper with mock mode
+  simulator/           # feed simulator ("the outside world"); writes posts + ground_truth
+  eval/                # evaluation scripts; the only readers of ground_truth
+  scripts/             # CLI utilities (e.g. validate_manifest)
+  tests/
+frontend/              # React dashboard
+data/                  # manifest.csv + media you supply; feed/ = simulator copies (git-ignored)
+.env.example
+README.md
+```
+
+- Posted media is copied to `data/feed/<post_id>.<ext>` so paths never reveal labels.
+- Labels (`is_fake`, `fake_type`, `campaign_id`, `generator`, `split`) live only in `ground_truth`.

@@ -9,3 +9,5 @@ frontend/dist/
 data/authentic/*
 data/fake/*
 !data/**/.gitkeep
+data/feed/
+backend/tests/fixtures/demo/

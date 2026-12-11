@@ -1,1 +1,1 @@
-post_id,media_path,label,fake_type
+file,media_type,platform_type,caption,is_fake,fake_type,campaign_id,generator,split
