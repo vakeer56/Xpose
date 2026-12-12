@@ -22,6 +22,7 @@ class Collections:
     VERDICTS = "verdicts"
     REVIEWS = "reviews"
     PROVENANCE_EDGES = "provenance_edges"
+    MEDIA_FINGERPRINTS = "media_fingerprints"
     TOOL_WEIGHTS = "tool_weights"
 
 
@@ -63,13 +64,20 @@ async def ensure_indexes(db: AsyncDatabase | None = None) -> None:
     )
     await db[Collections.POSTS].create_index([("ingested_at", ASCENDING)])
     await db[Collections.AGENT_LOGS].create_index(
-        [("post_id", ASCENDING), ("step_sequence", ASCENDING)]
+        [("post_id", ASCENDING), ("step_sequence", ASCENDING)], unique=True
     )
     await db[Collections.VERDICTS].create_index([("post_id", ASCENDING)], unique=True)
     await db[Collections.VERDICTS].create_index([("verdict_id", ASCENDING)], unique=True)
     await db[Collections.REVIEWS].create_index([("verdict_id", ASCENDING)])
     await db[Collections.PROVENANCE_EDGES].create_index(
         [("source_post", ASCENDING), ("target_post", ASCENDING)], unique=True
+    )
+    await db[Collections.MEDIA_FINGERPRINTS].create_index([("post_id", ASCENDING)], unique=True)
+    await db[Collections.MEDIA_FINGERPRINTS].create_index(
+        [("sha256", ASCENDING), ("ingested_at", ASCENDING)]
+    )
+    await db[Collections.MEDIA_FINGERPRINTS].create_index(
+        [("bands", ASCENDING), ("ingested_at", ASCENDING)]
     )
     await db[Collections.TOOL_WEIGHTS].create_index(
         [("tool", ASCENDING), ("version", ASCENDING)], unique=True

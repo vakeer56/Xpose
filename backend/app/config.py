@@ -54,6 +54,28 @@ class Settings(BaseSettings):
     triage_dimension_cap: float = Field(default=0.08, ge=0.0, le=0.25)
     triage_caption_urgency_cap: float = Field(default=0.10, ge=0.0, le=0.25)
 
+    # Forensic tools (Phase 3)
+    classifier_provider: Literal["mock", "huggingface"] = "mock"
+    classifier_model: str = "mock-pixel-v1"
+    classifier_video_frames: int = Field(default=3, ge=1, le=16)
+
+    provenance_window_hours: float = Field(default=168.0, gt=0.0)
+    provenance_max_candidates: int = Field(default=100, ge=1, le=1000)
+    provenance_duplicate_max_dist: int = Field(default=2, ge=0, le=7)
+    provenance_edited_max_dist: int = Field(default=7, ge=1, le=7)
+    provenance_young_account_days: int = Field(default=14, ge=0)
+    provenance_min_young_accounts: int = Field(default=3, ge=2)
+
+    trusted_facts_path: Path = REPO_ROOT / "data" / "trusted_facts.json"
+
+    # LLM orchestrator (Phase 4)
+    orchestrator_enabled: bool = True
+    orchestrator_poll_interval_s: float = Field(default=1.0, gt=0.0)
+    orchestrator_batch_size: int = Field(default=20, ge=1)
+    # Default 3 (< 4 total tools) so the step cap can genuinely bind on multi-signal posts
+    orchestrator_max_steps: int = Field(default=3, ge=1, le=10)
+    orchestrator_confidence_threshold: float = Field(default=0.82, gt=0.0, le=1.0)
+
 
 @lru_cache
 def get_settings() -> Settings:

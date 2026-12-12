@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI
 
-from app import db, watcher
+from app import db, orchestrator, watcher
 from app.config import get_settings
 from app.models import HealthResponse
 from app.triage import TriageConfig
@@ -27,26 +27,42 @@ async def lifespan(app: FastAPI):
         log.warning("MongoDB unreachable at %s; starting anyway", settings.mongo_uri)
 
     stop_event = asyncio.Event()
-    watcher_task: asyncio.Task[None] | None = None
+    bg_tasks: list[asyncio.Task[None]] = []
     if settings.watcher_enabled:
-        watcher_task = asyncio.create_task(
-            watcher.run_loop(
-                db.get_db(settings),
-                config=TriageConfig.from_settings(settings),
-                poll_interval_s=settings.watcher_poll_interval_s,
-                batch_size=settings.watcher_batch_size,
-                stop_event=stop_event,
-            ),
-            name="xpose-watcher",
+        bg_tasks.append(
+            asyncio.create_task(
+                watcher.run_loop(
+                    db.get_db(settings),
+                    config=TriageConfig.from_settings(settings),
+                    poll_interval_s=settings.watcher_poll_interval_s,
+                    batch_size=settings.watcher_batch_size,
+                    stop_event=stop_event,
+                ),
+                name="xpose-watcher",
+            )
+        )
+    if settings.orchestrator_enabled:
+        bg_tasks.append(
+            asyncio.create_task(
+                orchestrator.run_loop(
+                    db.get_db(settings),
+                    settings=settings,
+                    poll_interval_s=settings.orchestrator_poll_interval_s,
+                    batch_size=settings.orchestrator_batch_size,
+                    stop_event=stop_event,
+                ),
+                name="xpose-orchestrator",
+            )
         )
     try:
         yield
     finally:
-        if watcher_task is not None:
-            stop_event.set()
-            watcher_task.cancel()
+        stop_event.set()
+        for task in bg_tasks:
+            task.cancel()
+        for task in bg_tasks:
             with suppress(asyncio.CancelledError):
-                await watcher_task
+                await task
         await db.close()
 
 
