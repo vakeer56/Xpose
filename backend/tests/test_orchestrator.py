@@ -54,6 +54,30 @@ class _FakeCursor:
         return list(self._docs if length is None else self._docs[:length])
 
 
+class _UpdateRes:
+    def __init__(self, modified_count: int):
+        self.modified_count = modified_count
+
+
+def _get_path(doc: dict, key: str):
+    cur = doc
+    for part in key.split("."):
+        if not isinstance(cur, dict) or part not in cur:
+            return None
+        cur = cur[part]
+    return cur
+
+
+def _set_path(doc: dict, key: str, val) -> None:
+    parts = key.split(".")
+    cur = doc
+    for part in parts[:-1]:
+        if part not in cur or not isinstance(cur[part], dict):
+            cur[part] = {}
+        cur = cur[part]
+    cur[parts[-1]] = val
+
+
 class _FakeCollection:
     def __init__(self, unique_pair: tuple[str, str] | None = None):
         self.docs: list[dict] = []
@@ -74,13 +98,21 @@ class _FakeCollection:
         for d in self.docs:
             if _matches(d, filt):
                 if "$set" in update:
-                    d.update(update["$set"])
-                return
+                    for sk, sv in update["$set"].items():
+                        _set_path(d, sk, sv)
+                return _UpdateRes(1)
         if upsert:
             new_doc = dict(filt)
-            new_doc.update(update.get("$set", {}))
-            new_doc.update(update.get("$setOnInsert", {}))
+            for sk, sv in update.get("$set", {}).items():
+                _set_path(new_doc, sk, sv)
+            for sk, sv in update.get("$setOnInsert", {}).items():
+                _set_path(new_doc, sk, sv)
             await self.insert_one(new_doc)
+            return _UpdateRes(1)
+        return _UpdateRes(0)
+
+    async def delete_many(self, filt: dict):
+        self.docs = [d for d in self.docs if not _matches(d, filt)]
 
 
 def _matches(doc: dict, query: dict) -> bool:
@@ -92,7 +124,7 @@ def _matches(doc: dict, query: dict) -> bool:
             if not any(_matches(doc, sub) for sub in v):
                 return False
         elif isinstance(v, dict):
-            val = doc.get(k)
+            val = _get_path(doc, k)
             if "$ne" in v and val == v["$ne"]:
                 return False
             if "$nin" in v and val in set(v["$nin"]):
@@ -104,13 +136,16 @@ def _matches(doc: dict, query: dict) -> bool:
                         return False
                 elif val not in targets:
                     return False
+            if "$gt" in v:
+                if not isinstance(val, type(v["$gt"])) or not (val > v["$gt"]):
+                    return False
             if "$gte" in v:
                 if not isinstance(val, type(v["$gte"])) or not (val >= v["$gte"]):
                     return False
             if "$lte" in v:
                 if not isinstance(val, type(v["$lte"])) or not (val <= v["$lte"]):
                     return False
-        elif doc.get(k) != v:
+        elif _get_path(doc, k) != v:
             return False
     return True
 
@@ -310,6 +345,8 @@ def test_default_step_cap_binds_and_records_cap_stop_reason(tmp_path):
     assert res.stop_reason == "cap"
     assert set(res.tool_results) == {"metadata", "provenance", "classifier"}
     assert res.skipped_tools == {"claim_check": "step_cap_reached"}
+    assert res.cap_dropped_tools == ["claim_check"]
+    assert res.logs[-1].tool_output.get("dropped_by_cap") is True
 
 
 def test_clean_camera_exif_with_caption_prioritizes_claim_check_before_cap(tmp_path):
@@ -342,6 +379,7 @@ def test_clean_camera_exif_with_caption_prioritizes_claim_check_before_cap(tmp_p
     assert "claim_check" in res.tool_results
     assert res.tool_results["claim_check"].score == pytest.approx(0.88)
     assert res.skipped_tools == {"classifier": "step_cap_reached"}
+    assert res.cap_dropped_tools == ["classifier"]
     assert res.stop_reason == "cap"
 
 
@@ -552,3 +590,158 @@ async def _concurrent_workers_mongo_scenario(tmp_path: Path) -> str:
 def test_two_concurrent_workers_never_process_same_post_twice(tmp_path):
     if run(_concurrent_workers_mongo_scenario(tmp_path)) == "skip":
         pytest.skip("MongoDB not reachable")
+
+
+# ---------------------------------------------------------------- stale claim recovery tests
+def test_stale_claim_from_crashed_worker_is_recovered_after_timeout(tmp_path):
+    db = _FakeDB()
+    settings = Settings(
+        _env_file=None,
+        trusted_facts_path=DEFAULT_FACTS,
+        orchestrator_claim_timeout_s=60.0,
+    )
+    img_path = _write_stripped_jpeg(tmp_path / "stuck.jpg")
+    post = Post(
+        post_id="crashed_post",
+        platform_type=PlatformType.SOCIAL,
+        author_handle="@poster",
+        author_followers=120,
+        account_age_days=90,
+        caption="Forwarding an image",
+        media_path=str(img_path),
+        media_type=MediaType.IMAGE,
+        pipeline_status=PipelineStatus.INVESTIGATING,
+        ingested_at=BASE_TIME,
+    )
+    run(db[Collections.POSTS].insert_one(post.model_dump(mode="json")))
+
+    # Simulate a crashed worker that claimed step 1 at BASE_TIME and even wrote an orphaned
+    # step 2 row before dying (leaving claim_state="in_progress").
+    crashed_step1 = AgentLog(
+        post_id="crashed_post",
+        step_sequence=1,
+        tool_name="metadata",
+        tool_input={
+            "tool": "metadata",
+            "claim_token": "dead_worker_token",
+            "claimed_at": "2026-12-12T07:00:00.000000Z",
+            "claim_state": "in_progress",
+        },
+        tool_output={"score": 0.5, "finding": "partial", "reliability": 0.15, "details": {}},
+        agent_reasoning="crashed worker step 1",
+    )
+    orphaned_step2 = AgentLog(
+        post_id="crashed_post",
+        step_sequence=2,
+        tool_name="provenance",
+        tool_input={"tool": "provenance"},
+        tool_output={"score": 0.5, "finding": "partial", "reliability": 0.15, "details": {}},
+        agent_reasoning="orphaned step 2 from crashed worker",
+    )
+    run(db[Collections.AGENT_LOGS].insert_one(crashed_step1.model_dump(mode="json")))
+    run(db[Collections.AGENT_LOGS].insert_one(orphaned_step2.model_dump(mode="json")))
+
+    # 1. Before timeout (t = +30s < 60s): another worker must NOT steal the active lease
+    early = run(
+        orchestrator.run_once(
+            db, settings=settings, now=BASE_TIME + timedelta(seconds=30)
+        )
+    )
+    assert early == []
+
+    # 2. After timeout (t = +65s > 60s): worker recovers the stale claim, purges orphaned
+    #    step >= 2 rows, completes the investigation, and marks claim_state="completed"
+    recovered = run(
+        orchestrator.run_once(
+            db, settings=settings, now=BASE_TIME + timedelta(seconds=65)
+        )
+    )
+    assert len(recovered) == 1
+    assert recovered[0].post_id == "crashed_post"
+    assert recovered[0].recovered_stale_claim is True
+    assert recovered[0].executed_steps == 3
+    assert recovered[0].cap_dropped_tools == ["claim_check"]
+
+    logs = sorted(db[Collections.AGENT_LOGS].docs, key=lambda d: d["step_sequence"])
+    assert [row["step_sequence"] for row in logs] == [1, 2, 3, 4]
+    assert logs[0]["tool_input"]["claim_state"] == "completed"
+    assert logs[0]["tool_input"]["recovered_stale_claim"] is True
+
+    # 3. Once completed, even far in the future (+1 hour), it is never re-claimed
+    later = run(
+        orchestrator.run_once(
+            db, settings=settings, now=BASE_TIME + timedelta(hours=1)
+        )
+    )
+    assert later == []
+
+
+async def _mongo_stale_claim_race_scenario(tmp_path: Path) -> str:
+    client = AsyncMongoClient(URI, serverSelectionTimeoutMS=1000, tz_aware=True)
+    try:
+        await client.admin.command("ping")
+    except Exception:
+        await client.close()
+        return "skip"
+
+    try:
+        await client.drop_database(TEST_DB + "_recovery")
+        db = client[TEST_DB + "_recovery"]
+        await appdb.ensure_indexes(db)
+
+        img_path = _write_stripped_jpeg(tmp_path / "m_stuck.jpg")
+        settings = Settings(
+            _env_file=None,
+            trusted_facts_path=DEFAULT_FACTS,
+            orchestrator_claim_timeout_s=30.0,
+        )
+        post = Post(
+            post_id="mongo_crashed",
+            platform_type=PlatformType.SOCIAL,
+            author_handle="@u",
+            author_followers=50,
+            account_age_days=20,
+            caption="Sample caption",
+            media_path=str(img_path),
+            media_type=MediaType.IMAGE,
+            pipeline_status=PipelineStatus.INVESTIGATING,
+            ingested_at=BASE_TIME,
+        )
+        await db[Collections.POSTS].insert_one(post.model_dump(mode="json"))
+
+        # Insert an expired __claim__ row from a crashed worker
+        stale_claim = AgentLog(
+            post_id="mongo_crashed",
+            step_sequence=1,
+            tool_name="__claim__",
+            tool_input={
+                "claiming": True,
+                "claim_token": "crashed_tok",
+                "claimed_at": "2026-12-12T07:00:00.000000Z",
+                "claim_state": "in_progress",
+            },
+            tool_output={"claimed": True},
+            agent_reasoning="crashed",
+        )
+        await db[Collections.AGENT_LOGS].insert_one(stale_claim.model_dump(mode="json"))
+
+        # Two concurrent workers race to recover the SAME expired claim simultaneously
+        recovery_time = BASE_TIME + timedelta(seconds=45)
+        r1, r2 = await asyncio.gather(
+            orchestrator.run_once(db, settings=settings, now=recovery_time),
+            orchestrator.run_once(db, settings=settings, now=recovery_time),
+        )
+        combined = [*r1, *r2]
+        assert len(combined) == 1
+        assert combined[0].recovered_stale_claim is True
+        return "ok"
+    finally:
+        await client.drop_database(TEST_DB + "_recovery")
+        await client.close()
+
+
+@pytest.mark.integration
+def test_concurrent_recovery_of_expired_claim_in_mongo(tmp_path):
+    if run(_mongo_stale_claim_race_scenario(tmp_path)) == "skip":
+        pytest.skip("MongoDB not reachable")
+

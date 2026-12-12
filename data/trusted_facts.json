@@ -1,0 +1,319 @@
+{
+  "version": "1.0",
+  "description": "Local offline trusted-facts corpus for sandbox claim verification (includes target topics, near-topic distractors, and unrelated reference facts).",
+  "facts": [
+    {
+      "fact_id": "FACT-CAPITAL-FLOOD-2019",
+      "topic": "Capital Central Avenue Monsoon Flooding (August 2019)",
+      "required_groups": [
+        ["flood", "flooding", "flooded", "submerged", "underwater"],
+        ["capital", "central avenue", "parliament square"]
+      ],
+      "verified_claim": "Severe street flooding in the capital occurred in August 2019; river gauges in the capital currently show normal dry-season levels with no active flood warning.",
+      "contradiction_cues": [
+        "today",
+        "tonight",
+        "this morning",
+        "right now",
+        "breaking",
+        "live",
+        "2026",
+        "evacuation ordered"
+      ],
+      "supporting_cues": [
+        "2019",
+        "august 2019",
+        "archive",
+        "historical",
+        "five years ago",
+        "normal levels"
+      ],
+      "source": "National Meteorological & Hydrological Archive Bulletin #2019-08"
+    },
+    {
+      "fact_id": "FACT-NORTH-MARSH-FLOOD-2025",
+      "topic": "Northern Marshlands Seasonal Wetland Overflow (Distractor)",
+      "required_groups": [
+        ["flood", "flooding", "overflow", "waterlevel"],
+        ["northern marsh", "marshlands", "wetland reserve"]
+      ],
+      "verified_claim": "Controlled seasonal wetland overflow in the Northern Marshlands Wildlife Reserve took place in October 2025 with zero residential impact.",
+      "contradiction_cues": [
+        "villages destroyed",
+        "hundreds stranded",
+        "chemical spill",
+        "emergency airlift"
+      ],
+      "supporting_cues": [
+        "controlled",
+        "seasonal",
+        "october 2025",
+        "wildlife reserve",
+        "no residential"
+      ],
+      "source": "Department of Parks & Wetlands Seasonal Report 2025-Q4"
+    },
+    {
+      "fact_id": "FACT-RIVERGATE-DAM-INTACT",
+      "topic": "Rivergate Hydroelectric Dam Structural Status",
+      "required_groups": [
+        ["rivergate", "hydroelectric dam", "east valley dam"],
+        ["dam", "spillway", "reservoir"]
+      ],
+      "verified_claim": "Rivergate Hydroelectric Dam passed its quarterly structural inspection with all spillways operating normally and no breach or cracks.",
+      "contradiction_cues": [
+        "collapsed",
+        "burst",
+        "breached",
+        "cracked",
+        "failing",
+        "evacuate immediately"
+      ],
+      "supporting_cues": [
+        "intact",
+        "passed inspection",
+        "operating normally",
+        "routine spillway",
+        "no breach"
+      ],
+      "source": "Grid & Water Infrastructure Safety Authority Inspection Log #441"
+    },
+    {
+      "fact_id": "FACT-OLD-MILL-WEIR-REPAIR",
+      "topic": "Old Mill Creek Timber Weir Maintenance (Distractor)",
+      "required_groups": [
+        ["old mill", "mill creek"],
+        ["weir", "dam", "footbridge"]
+      ],
+      "verified_claim": "The 19th-century timber weir on Old Mill Creek is closed to pedestrians during scheduled masonry repointing through December.",
+      "contradiction_cues": [
+        "washed away",
+        "dynamited",
+        "drinking water contaminated"
+      ],
+      "supporting_cues": [
+        "scheduled",
+        "repointing",
+        "maintenance",
+        "closed to pedestrians"
+      ],
+      "source": "County Heritage Works Notice #88-B"
+    },
+    {
+      "fact_id": "FACT-CENTRAL-BANK-RATE-HOLD",
+      "topic": "Central Bank Policy Rate Decision",
+      "required_groups": [
+        ["central bank", "reserve bank", "monetary committee"],
+        ["interest rate", "policy rate", "withdrawals", "deposits", "freeze"]
+      ],
+      "verified_claim": "The Central Bank held its benchmark policy rate at 4.50% and confirmed retail bank deposits and ATM withdrawals remain completely unrestricted.",
+      "contradiction_cues": [
+        "froze withdrawals",
+        "frozen all accounts",
+        "bank holiday shutdown",
+        "seizing deposits",
+        "12%",
+        "0%"
+      ],
+      "supporting_cues": [
+        "4.50%",
+        "4.5%",
+        "held steady",
+        "unrestricted",
+        "normal banking"
+      ],
+      "source": "Central Bank Monetary Policy Communique #2026-06"
+    },
+    {
+      "fact_id": "FACT-HARBOR-BANK-EROSION",
+      "topic": "Outer Harbor Sandbank Stabilization (Distractor)",
+      "required_groups": [
+        ["outer harbor", "sandbank", "dredging"],
+        ["bank", "erosion", "channel"]
+      ],
+      "verified_claim": "Port engineers completed routine sandbank dredging along the Outer Harbor shipping channel.",
+      "contradiction_cues": [
+        "port closed indefinitely",
+        "tanker grounded",
+        "oil slick"
+      ],
+      "supporting_cues": [
+        "routine",
+        "dredging",
+        "completed",
+        "shipping channel"
+      ],
+      "source": "Maritime Port Authority Bulletin #19"
+    },
+    {
+      "fact_id": "FACT-CIVIC-POLLING-HOURS",
+      "topic": "Municipal Election Polling Schedule",
+      "required_groups": [
+        ["polling", "voting", "ballot", "election"],
+        ["municipal", "ward", "precinct", "hours", "stations"]
+      ],
+      "verified_claim": "All municipal polling stations open from 07:00 to 19:00 local time on the scheduled Saturday; mail-in ballots postmarked by election day are counted.",
+      "contradiction_cues": [
+        "moved to sunday",
+        "cancelled",
+        "postponed",
+        "closes at noon",
+        "mail ballots discarded",
+        "id fee required"
+      ],
+      "supporting_cues": [
+        "07:00",
+        "7am",
+        "19:00",
+        "7pm",
+        "saturday",
+        "postmarked"
+      ],
+      "source": "Electoral Commission Public Voter Guide 2026"
+    },
+    {
+      "fact_id": "FACT-METRO-LINE4-WEEKEND",
+      "topic": "Capital Metro Line 4 Service Status",
+      "required_groups": [
+        ["metro", "subway", "line 4"],
+        ["station", "tunnel", "service", "trains"]
+      ],
+      "verified_claim": "Metro Line 4 is running normal weekday and weekend schedules following completed signal upgrades in March.",
+      "contradiction_cues": [
+        "derailment",
+        "tunnel collapse",
+        "fire at central station",
+        "shut down citywide"
+      ],
+      "supporting_cues": [
+        "normal schedule",
+        "signal upgrades",
+        "running normally"
+      ],
+      "source": "Metropolitan Transit Operations Feed"
+    },
+    {
+      "fact_id": "FACT-WATER-QUALITY-SAFE",
+      "topic": "Municipal Tap Water Quality Advisory",
+      "required_groups": [
+        ["tap water", "drinking water", "municipal water", "water supply"],
+        ["city", "capital", "reservoir", "chlorine", "boil"]
+      ],
+      "verified_claim": "Daily laboratory testing confirms municipal tap water meets all potability standards with no boil-water advisory in effect.",
+      "contradiction_cues": [
+        "poisoned",
+        "toxic leak",
+        "do not drink",
+        "emergency boil order",
+        "arsenic spike"
+      ],
+      "supporting_cues": [
+        "meets standards",
+        "potable",
+        "safe to drink",
+        "no boil-water advisory",
+        "no boil advisory"
+      ],
+      "source": "Public Water Utility Daily Lab Certificate"
+    },
+    {
+      "fact_id": "FACT-STREET-FESTIVAL-PERMIT",
+      "topic": "Annual Old Town Street Festival Operations (Distractor)",
+      "required_groups": [
+        ["street festival", "lantern parade"],
+        ["old town", "plaza"]
+      ],
+      "verified_claim": "The annual Old Town Street Festival concluded peacefully on Sunday evening with an estimated 18,000 attendees.",
+      "contradiction_cues": [
+        "riot police",
+        "cancelled due to unrest",
+        "stampede"
+      ],
+      "supporting_cues": [
+        "peacefully",
+        "18,000",
+        "sunday evening",
+        "annual"
+      ],
+      "source": "City Cultural Events Office Recap"
+    },
+    {
+      "fact_id": "FACT-AURORA-SAT-LAUNCH",
+      "topic": "Aurora-3 Earth Observation Satellite Launch (Unrelated)",
+      "required_groups": [
+        ["aurora-3", "aurora 3"],
+        ["satellite", "launch", "orbit"]
+      ],
+      "verified_claim": "The Aurora-3 climate-monitoring satellite entered sun-synchronous orbit at 540 km altitude on November 14.",
+      "contradiction_cues": [
+        "exploded on pad",
+        "lost contact",
+        "deorbited over city"
+      ],
+      "supporting_cues": [
+        "sun-synchronous",
+        "540 km",
+        "november 14",
+        "climate-monitoring"
+      ],
+      "source": "Space Research Agency Mission Press Kit #A3"
+    },
+    {
+      "fact_id": "FACT-SOLAR-GRID-RECORD",
+      "topic": "Regional Solar Generation Peak (Unrelated)",
+      "required_groups": [
+        ["solar", "photovoltaic"],
+        ["grid", "megawatts", "4,200 mw"]
+      ],
+      "verified_claim": "Regional solar farms supplied a record 4,200 MW of midday demand on June 21 without grid instability.",
+      "contradiction_cues": [
+        "caused province blackout",
+        "melted transformers"
+      ],
+      "supporting_cues": [
+        "4,200 mw",
+        "june 21",
+        "record"
+      ],
+      "source": "Independent System Operator Quarterly Summary"
+    },
+    {
+      "fact_id": "FACT-UNIVERSITY-CRICKET-FINAL",
+      "topic": "Inter-University Cricket Shield Final (Unrelated)",
+      "required_groups": [
+        ["university", "collegiate"],
+        ["cricket", "shield final"]
+      ],
+      "verified_claim": "Eastern Tech defeated Northern College by 4 wickets in the Inter-University Cricket Shield Final.",
+      "contradiction_cues": [
+        "abandoned for match fixing",
+        "trophy revoked"
+      ],
+      "supporting_cues": [
+        "4 wickets",
+        "eastern tech",
+        "northern college"
+      ],
+      "source": "Collegiate Athletics Association Scorebook"
+    },
+    {
+      "fact_id": "FACT-ALPINE-IBEX-CENSUS",
+      "topic": "Highland National Park Ibex Census (Unrelated)",
+      "required_groups": [
+        ["ibex", "mountain goat"],
+        ["highland park", "census", "herd"]
+      ],
+      "verified_claim": "Biologists counted 640 ibex across Highland National Park, up 9% over the previous three-year survey.",
+      "contradiction_cues": [
+        "extinct in park",
+        "culled entire herd"
+      ],
+      "supporting_cues": [
+        "640",
+        "up 9%",
+        "highland national park"
+      ],
+      "source": "Wildlife Conservation Service Survey 2026"
+    }
+  ]
+}

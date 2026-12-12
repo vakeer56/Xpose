@@ -3,14 +3,18 @@
 Phase 4 scope (orchestrator only; verdict fusion/calibration lives in Phase 5):
 * Atomically claims an ``INVESTIGATING`` post by inserting ``(post_id, step_sequence=1)``
   against the unique ``agent_logs`` index before executing any LLM call or forensic tool,
-  guaranteeing two concurrent workers never process the same post twice.
+  storing ``claimed_at``, ``claim_token``, and ``claim_state="in_progress"``.
+* Recoverable claims: if a worker crashes mid-investigation, any ``in_progress`` claim
+  older than ``orchestrator_claim_timeout_s`` can be atomically taken over by another
+  worker (cleaning orphaned ``step_sequence >= 2`` rows), so posts never stay stuck.
 * Treats ``post.caption`` strictly as untrusted data inside ``<untrusted_caption>`` tags
   (with angle brackets escaped), validates planner output against the runtime allowlist of
   remaining eligible tools, and never permits the LLM to emit a verdict label.
 * Logs every executed tool AND every skipped tool (with its reason) to ``agent_logs``
-  starting at ``step_sequence=1`` (following step 0 ``triage``), and records skipped tools
-  separately in ``InvestigationResult.skipped_tools`` so Phase 5 can distinguish
-  "not run" from a neutral ``0.50`` tool output.
+  starting at ``step_sequence=1`` (following step 0 ``triage``), and records both
+  ``skipped_tools`` and ``cap_dropped_tools`` in ``InvestigationResult`` so Phase 5 can
+  distinguish "not run" from "neutral" and lower confidence or abstain when an informative
+  tool was cut off by the step cap.
 * Evaluates an injectable ``ConfidenceEstimator`` (``InterimConfidenceEstimator`` until
   Phase 5 replaces it) after each executed tool, stopping when interim confidence reaches
   ``orchestrator_confidence_threshold`` (``stop_reason="confidence"``), when no eligible
@@ -26,6 +30,7 @@ import json
 import logging
 import re
 from collections.abc import Mapping
+from datetime import datetime, timedelta, timezone
 from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, Field
@@ -37,7 +42,7 @@ from app import db as appdb
 from app.config import Settings, get_settings
 from app.db import Collections
 from app.llm import LLMProvider, Message, get_llm
-from app.models import AgentLog, MediaType, PipelineStatus, Post, ToolResult
+from app.models import AgentLog, MediaType, PipelineStatus, Post, ToolResult, new_id, utcnow
 from app.tools import TOOL_REGISTRY, ForensicTool
 
 log = logging.getLogger("xpose.orchestrator")
@@ -65,6 +70,11 @@ _PLANNER_SYSTEM_PROMPT = (
 
 def _clamp01(value: float) -> float:
     return max(0.0, min(1.0, value))
+
+
+def _fmt_utc(dt: datetime) -> str:
+    """Fixed-width 27-char UTC ISO timestamp so string ordering matches chronological order."""
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 # ---------------------------------------------------------------- interim confidence interface
@@ -159,6 +169,11 @@ class InvestigationResult(BaseModel):
     post_id: str
     tool_results: dict[str, ToolResult]
     skipped_tools: dict[str, str]
+    cap_dropped_tools: list[str] = Field(
+        default_factory=list,
+        description="Eligible informative tools skipped specifically because max_steps bound.",
+    )
+    recovered_stale_claim: bool = False
     logs: list[AgentLog]
     executed_steps: int = Field(ge=0)
     interim_confidence: ConfidenceEstimate
@@ -169,7 +184,6 @@ class InvestigationResult(BaseModel):
 def format_untrusted_caption_block(caption: str, max_chars: int = 500) -> str:
     """Wrap ``caption`` in a delimited untrusted block with angle brackets neutralized."""
     cleaned = caption.replace("\x00", "").strip()[:max_chars]
-    # Escape '<' and '>' so untrusted text can never close </untrusted_caption>
     escaped = cleaned.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     return f"<untrusted_caption>\n{escaped}\n</untrusted_caption>"
 
@@ -178,7 +192,6 @@ def _sanitize_reasoning(raw: str, fallback: str) -> str:
     cleaned = " ".join(raw.replace("\x00", " ").split())[:280]
     if not cleaned:
         return fallback
-    # Strip any uppercase verdict-label token if an LLM tried to sneak one into reasoning
     if _VERDICT_LABEL_WORDS_RE.search(cleaned):
         return fallback
     return cleaned
@@ -288,7 +301,6 @@ async def _plan_next_tool(
     if not isinstance(data, dict) or data.get("mock") is True:
         return det_tool, det_reason
 
-    # Reject any response that tries to emit a verdict/label key or unauthorized tool
     lowered_keys = {str(k).lower() for k in data}
     if lowered_keys & _FORBIDDEN_PLANNER_KEYS:
         log.warning("Rejected LLM planner output containing forbidden label/verdict key")
@@ -328,6 +340,77 @@ def _tool_input_summary(post: Post, tool_name: str) -> dict[str, Any]:
     }
 
 
+async def _acquire_step1_claim(
+    target_db: AsyncDatabase,
+    post_id: str,
+    *,
+    now_dt: datetime,
+    claim_timeout_s: float,
+) -> tuple[str, str, bool]:
+    """Atomically claim ``(post_id, step_sequence=1)`` or take over an expired lease.
+
+    Returns ``(claim_token, claimed_at_iso, recovered_stale_claim)``.
+    Raises ``DuplicateKeyError`` if the post is already completed or actively leased.
+    """
+    claim_token = new_id()
+    claimed_at_iso = _fmt_utc(now_dt)
+    claim_meta = {
+        "claiming": True,
+        "claim_token": claim_token,
+        "claimed_at": claimed_at_iso,
+        "claim_state": "in_progress",
+    }
+    claim_placeholder = AgentLog(
+        post_id=post_id,
+        step_sequence=1,
+        tool_name="__claim__",
+        tool_input=claim_meta,
+        tool_output={"claimed": True},
+        agent_reasoning="Claimed INVESTIGATING post for orchestrator execution.",
+        executed_at=now_dt,
+    )
+    doc = claim_placeholder.model_dump(mode="json")
+    doc["executed_at"] = claimed_at_iso
+
+    try:
+        await target_db[Collections.AGENT_LOGS].insert_one(doc)
+        return claim_token, claimed_at_iso, False
+    except DuplicateKeyError:
+        cutoff_iso = _fmt_utc(now_dt - timedelta(seconds=claim_timeout_s))
+        takeover_res = await target_db[Collections.AGENT_LOGS].update_one(
+            {
+                "post_id": post_id,
+                "step_sequence": 1,
+                "tool_input.claim_state": "in_progress",
+                "tool_input.claimed_at": {"$lte": cutoff_iso},
+            },
+            {
+                "$set": {
+                    "tool_name": "__claim__",
+                    "tool_input": {**claim_meta, "recovered_stale_claim": True},
+                    "tool_output": {"claimed": True, "recovered": True},
+                    "agent_reasoning": (
+                        f"Recovered expired orchestrator claim (> {claim_timeout_s:.1f}s old)."
+                    ),
+                    "executed_at": claimed_at_iso,
+                }
+            },
+        )
+        if getattr(takeover_res, "modified_count", 0) != 1:
+            raise
+
+        # Purge any orphaned step_sequence >= 2 rows left behind by the crashed worker
+        await target_db[Collections.AGENT_LOGS].delete_many(
+            {"post_id": post_id, "step_sequence": {"$gte": 2}}
+        )
+        log.warning(
+            "Recovered stale orchestrator claim for post %s (timeout=%.1fs)",
+            post_id[:8],
+            claim_timeout_s,
+        )
+        return claim_token, claimed_at_iso, True
+
+
 # ---------------------------------------------------------------- core investigation loop
 async def investigate_post(
     post: Post,
@@ -337,11 +420,12 @@ async def investigate_post(
     llm: LLMProvider | None = None,
     tools: Mapping[str, ForensicTool] | None = None,
     confidence_estimator: ConfidenceEstimator | None = None,
+    now: datetime | None = None,
 ) -> InvestigationResult:
-    """Atomically claim ``(post_id, step_sequence=1)`` and run the orchestrator loop.
+    """Atomically claim ``(post_id, step_sequence=1)`` (or recover an expired claim) and run.
 
-    Raises ``pymongo.errors.DuplicateKeyError`` if ``(post.post_id, 1)`` was already
-    claimed by another worker; use ``claim_and_investigate`` to receive ``None`` instead.
+    Raises ``pymongo.errors.DuplicateKeyError`` if ``(post.post_id, 1)`` is already
+    completed or actively claimed within ``orchestrator_claim_timeout_s``.
     """
     s = settings or get_settings()
     target_db = db if db is not None else appdb.get_db(s)
@@ -352,23 +436,19 @@ async def investigate_post(
         if confidence_estimator is not None
         else InterimConfidenceEstimator()
     )
+    now_dt = now if now is not None else utcnow()
 
-    # Atomic claim on unique (post_id, step_sequence=1) BEFORE any LLM or tool execution.
-    claim_placeholder = AgentLog(
-        post_id=post.post_id,
-        step_sequence=1,
-        tool_name="__claim__",
-        tool_input={"claiming": True},
-        tool_output={"claimed": True},
-        agent_reasoning="Claimed INVESTIGATING post for orchestrator execution.",
-    )
-    await target_db[Collections.AGENT_LOGS].insert_one(
-        claim_placeholder.model_dump(mode="json")
+    claim_token, claimed_at_iso, recovered = await _acquire_step1_claim(
+        target_db,
+        post.post_id,
+        now_dt=now_dt,
+        claim_timeout_s=s.orchestrator_claim_timeout_s,
     )
 
     logs: list[AgentLog] = []
     tool_results: dict[str, ToolResult] = {}
     skipped_tools: dict[str, str] = {}
+    cap_dropped_tools: list[str] = []
     next_seq = 1
 
     async def emit_log(
@@ -378,20 +458,37 @@ async def investigate_post(
         reasoning: str,
     ) -> AgentLog:
         nonlocal next_seq
+        effective_input = dict(tool_input)
+        if next_seq == 1:
+            effective_input.update(
+                {
+                    "claim_token": claim_token,
+                    "claimed_at": claimed_at_iso,
+                    "claim_state": "in_progress",
+                    **(
+                        {"recovered_stale_claim": True}
+                        if recovered
+                        else {}
+                    ),
+                }
+            )
         row = AgentLog(
             post_id=post.post_id,
             step_sequence=next_seq,
             tool_name=tool_name,
-            tool_input=tool_input,
+            tool_input=effective_input,
             tool_output=tool_output,
             agent_reasoning=reasoning,
         )
         doc = row.model_dump(mode="json")
         if next_seq == 1:
-            # Finalize the step-1 atomic claim document in place
             doc.pop("log_id", None)
             await target_db[Collections.AGENT_LOGS].update_one(
-                {"post_id": post.post_id, "step_sequence": 1},
+                {
+                    "post_id": post.post_id,
+                    "step_sequence": 1,
+                    "tool_input.claim_token": claim_token,
+                },
                 {"$set": doc},
             )
         else:
@@ -402,18 +499,29 @@ async def investigate_post(
 
     eligible: list[str] = []
 
-    async def record_skip(tool_name: str, reason_code: str, explanation: str) -> None:
+    async def record_skip(
+        tool_name: str,
+        reason_code: str,
+        explanation: str,
+        *,
+        dropped_by_cap: bool = False,
+    ) -> None:
         if tool_name in eligible:
             eligible.remove(tool_name)
         skipped_tools[tool_name] = reason_code
+        if dropped_by_cap:
+            cap_dropped_tools.append(tool_name)
+        out: dict[str, Any] = {"skipped": True, "reason": reason_code}
+        if dropped_by_cap:
+            out["dropped_by_cap"] = True
         await emit_log(
             tool_name=tool_name,
             tool_input={"skipped": True, "media_type": post.media_type.value},
-            tool_output={"skipped": True, "reason": reason_code},
+            tool_output=out,
             reasoning=explanation,
         )
 
-    # 1. Up-front modality & caption eligibility filtering (logged explicitly)
+    # 1. Up-front modality & caption eligibility filtering
     ordered_names = [t for t in ALL_TOOL_NAMES if t in tool_map]
     for name in ordered_names:
         if post.media_type is MediaType.TEXT and name in VISUAL_TOOLS:
@@ -510,22 +618,46 @@ async def investigate_post(
                         f"Skipped {rem}: reached orchestrator step cap "
                         f"(max_steps={s.orchestrator_max_steps})."
                     ),
+                    dropped_by_cap=True,
                 )
             stop_reason = "cap"
             break
 
+    # Finalize step-1 claim state to "completed" so recovery workers never re-run it
+    completed_at_iso = _fmt_utc(utcnow() if now is None else now)
+    await target_db[Collections.AGENT_LOGS].update_one(
+        {
+            "post_id": post.post_id,
+            "step_sequence": 1,
+            "tool_input.claim_token": claim_token,
+        },
+        {
+            "$set": {
+                "tool_input.claim_state": "completed",
+                "tool_input.completed_at": completed_at_iso,
+            }
+        },
+    )
+    if logs:
+        logs[0].tool_input["claim_state"] = "completed"
+        logs[0].tool_input["completed_at"] = completed_at_iso
+
     log.info(
-        "investigated %s -> ran=%s skipped=%s conf=%.2f stop=%s",
+        "investigated %s -> ran=%s skipped=%s cap_dropped=%s conf=%.2f stop=%s%s",
         post.post_id[:8],
         list(tool_results),
         list(skipped_tools),
+        cap_dropped_tools,
         interim.confidence,
         stop_reason,
+        " [recovered]" if recovered else "",
     )
     return InvestigationResult(
         post_id=post.post_id,
         tool_results=tool_results,
         skipped_tools=skipped_tools,
+        cap_dropped_tools=cap_dropped_tools,
+        recovered_stale_claim=recovered,
         logs=logs,
         executed_steps=executed_steps,
         interim_confidence=interim,
@@ -541,8 +673,9 @@ async def claim_and_investigate(
     llm: LLMProvider | None = None,
     tools: Mapping[str, ForensicTool] | None = None,
     confidence_estimator: ConfidenceEstimator | None = None,
+    now: datetime | None = None,
 ) -> InvestigationResult | None:
-    """Attempt atomic claim and investigate ``post``; return ``None`` if already claimed."""
+    """Attempt atomic claim (or stale takeover) and investigate; return ``None`` if owned."""
     try:
         return await investigate_post(
             post,
@@ -551,6 +684,7 @@ async def claim_and_investigate(
             llm=llm,
             tools=tools,
             confidence_estimator=confidence_estimator,
+            now=now,
         )
     except DuplicateKeyError:
         log.debug("Post %s already claimed by another orchestrator worker", post.post_id[:8])
@@ -566,23 +700,37 @@ async def run_once(
     tools: Mapping[str, ForensicTool] | None = None,
     confidence_estimator: ConfidenceEstimator | None = None,
     batch_size: int | None = None,
+    now: datetime | None = None,
 ) -> list[InvestigationResult]:
-    """Claim and investigate one batch of unclaimed ``INVESTIGATING`` posts.
+    """Claim and investigate one batch of unclaimed (or expired-lease) INVESTIGATING posts.
 
     Leaves ``posts.pipeline_status == 'INVESTIGATING'`` until Phase 5 writes a Verdict.
     """
     s = settings or get_settings()
     limit = batch_size if batch_size is not None else s.orchestrator_batch_size
+    now_dt = now if now is not None else utcnow()
+    cutoff_iso = _fmt_utc(now_dt - timedelta(seconds=s.orchestrator_claim_timeout_s))
 
-    claimed_docs = await db[Collections.AGENT_LOGS].find(
-        {"step_sequence": 1},
+    # Exclude posts that have already completed investigation OR have a fresh in-progress lease.
+    # Posts with an expired in_progress lease (claimed_at <= cutoff_iso) remain eligible for recovery.
+    owned_docs = await db[Collections.AGENT_LOGS].find(
+        {
+            "step_sequence": 1,
+            "$or": [
+                {"tool_input.claim_state": "completed"},
+                {
+                    "tool_input.claim_state": "in_progress",
+                    "tool_input.claimed_at": {"$gt": cutoff_iso},
+                },
+            ],
+        },
         {"post_id": 1, "_id": 0},
     ).to_list(length=None)
-    claimed_ids = [str(d["post_id"]) for d in claimed_docs if "post_id" in d]
+    owned_ids = [str(d["post_id"]) for d in owned_docs if "post_id" in d]
 
     query: dict[str, Any] = {"pipeline_status": PipelineStatus.INVESTIGATING.value}
-    if claimed_ids:
-        query["post_id"] = {"$nin": claimed_ids}
+    if owned_ids:
+        query["post_id"] = {"$nin": owned_ids}
 
     raw_posts = await (
         db[Collections.POSTS]
@@ -604,6 +752,7 @@ async def run_once(
             llm=llm,
             tools=tools,
             confidence_estimator=confidence_estimator,
+            now=now_dt,
         )
         if res is not None:
             results.append(res)
@@ -621,18 +770,20 @@ async def run_loop(
     batch_size: int | None = None,
     stop_event: asyncio.Event | None = None,
 ) -> None:
-    """Continuously claim and investigate unclaimed INVESTIGATING posts."""
+    """Continuously claim and investigate unclaimed (or timed-out) INVESTIGATING posts."""
     s = settings or get_settings()
     target_db = db if db is not None else appdb.get_db(s)
     interval = poll_interval_s if poll_interval_s is not None else s.orchestrator_poll_interval_s
     bsize = batch_size if batch_size is not None else s.orchestrator_batch_size
 
     log.info(
-        "Orchestrator started (poll_interval=%.2fs, batch_size=%d, max_steps=%d, conf_thresh=%.2f)",
+        "Orchestrator started (poll_interval=%.2fs, batch_size=%d, max_steps=%d, "
+        "conf_thresh=%.2f, claim_timeout=%.1fs)",
         interval,
         bsize,
         s.orchestrator_max_steps,
         s.orchestrator_confidence_threshold,
+        s.orchestrator_claim_timeout_s,
     )
     while stop_event is None or not stop_event.is_set():
         processed_count = 0

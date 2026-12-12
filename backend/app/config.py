@@ -75,6 +75,7 @@ class Settings(BaseSettings):
     # Default 3 (< 4 total tools) so the step cap can genuinely bind on multi-signal posts
     orchestrator_max_steps: int = Field(default=3, ge=1, le=10)
     orchestrator_confidence_threshold: float = Field(default=0.82, gt=0.0, le=1.0)
+    orchestrator_claim_timeout_s: float = Field(default=120.0, gt=0.0)
 
 
 @lru_cache
