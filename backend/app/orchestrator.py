@@ -1,26 +1,18 @@
 """LLM orchestrator: plans and executes forensic tools for INVESTIGATING posts.
 
-Phase 4 scope (orchestrator only; verdict fusion/calibration lives in Phase 5):
+Lifecycle & crash-recovery contract:
 * Atomically claims an ``INVESTIGATING`` post by inserting ``(post_id, step_sequence=1)``
   against the unique ``agent_logs`` index before executing any LLM call or forensic tool,
   storing ``claimed_at``, ``claim_token``, and ``claim_state="in_progress"``.
-* Recoverable claims: if a worker crashes mid-investigation, any ``in_progress`` claim
-  older than ``orchestrator_claim_timeout_s`` can be atomically taken over by another
-  worker (cleaning orphaned ``step_sequence >= 2`` rows), so posts never stay stuck.
-* Treats ``post.caption`` strictly as untrusted data inside ``<untrusted_caption>`` tags
-  (with angle brackets escaped), validates planner output against the runtime allowlist of
-  remaining eligible tools, and never permits the LLM to emit a verdict label.
-* Logs every executed tool AND every skipped tool (with its reason) to ``agent_logs``
-  starting at ``step_sequence=1`` (following step 0 ``triage``), and records both
-  ``skipped_tools`` and ``cap_dropped_tools`` in ``InvestigationResult`` so Phase 5 can
-  distinguish "not run" from "neutral" and lower confidence or abstain when an informative
-  tool was cut off by the step cap.
-* Evaluates an injectable ``ConfidenceEstimator`` (``InterimConfidenceEstimator`` until
-  Phase 5 replaces it) after each executed tool, stopping when interim confidence reaches
-  ``orchestrator_confidence_threshold`` (``stop_reason="confidence"``), when no eligible
-  tools remain (``stop_reason="exhausted"``), or when ``orchestrator_max_steps`` binds
-  with eligible tools still remaining (``stop_reason="cap"``).
-* Leaves ``posts.pipeline_status`` as ``INVESTIGATING`` until Phase 5 writes a ``Verdict``.
+* Recoverable claims: if a worker crashes at any point before final completion, any
+  ``in_progress`` claim older than ``orchestrator_claim_timeout_s`` is atomically taken
+  over by another worker (purging orphaned ``step_sequence >= 2`` rows).
+* Uses ``CalibratedConfidenceEstimator`` (from ``app.verdict``) by default for early
+  stopping at ``orchestrator_confidence_threshold`` (``0.82``).
+* In full pipeline execution (``run_once`` / ``run_loop``, or ``finalize_verdict=True``),
+  runs tools -> idempotently upserts ``verdicts`` & ``verdict`` agent log -> idempotently
+  transitions ``posts.pipeline_status`` to ``COMPLETED`` -> and marks the step-1 claim
+  ``claim_state="completed"`` strictly LAST so mid-flight crashes always recover cleanly.
 """
 
 from __future__ import annotations
@@ -29,9 +21,9 @@ import asyncio
 import json
 import logging
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta, timezone
-from typing import Any, Literal, Protocol
+from typing import Any, Awaitable, Literal
 
 from pydantic import BaseModel, Field
 from pymongo import ASCENDING
@@ -39,11 +31,26 @@ from pymongo.asynchronous.database import AsyncDatabase
 from pymongo.errors import DuplicateKeyError
 
 from app import db as appdb
+from app import verdict as verdict_engine
 from app.config import Settings, get_settings
 from app.db import Collections
 from app.llm import LLMProvider, Message, get_llm
-from app.models import AgentLog, MediaType, PipelineStatus, Post, ToolResult, new_id, utcnow
+from app.models import (
+    AgentLog,
+    MediaType,
+    PipelineStatus,
+    Post,
+    ToolResult,
+    Verdict,
+    new_id,
+    utcnow,
+)
 from app.tools import TOOL_REGISTRY, ForensicTool
+from app.verdict import (
+    CalibratedConfidenceEstimator,
+    ConfidenceEstimate,
+    ConfidenceEstimator,
+)
 
 log = logging.getLogger("xpose.orchestrator")
 
@@ -77,94 +84,13 @@ def _fmt_utc(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
-# ---------------------------------------------------------------- interim confidence interface
-class ConfidenceEstimate(BaseModel):
-    """Interim confidence snapshot; Phase 5 replaces the estimator behind this contract."""
-
-    confidence: float = Field(ge=0.0, le=1.0)
-    direction: Literal["fake", "authentic", "undecided"] = "undecided"
-    fake_mass: float = Field(default=0.0, ge=0.0, le=1.0)
-    authentic_mass: float = Field(default=0.0, ge=0.0, le=1.0)
-    note: str = ""
+class InterimConfidenceEstimator(CalibratedConfidenceEstimator):
+    """Backward-compatible alias pointing to ``CalibratedConfidenceEstimator``."""
 
 
-class ConfidenceEstimator(Protocol):
-    def estimate(
-        self,
-        post: Post,
-        tool_results: Mapping[str, ToolResult],
-    ) -> ConfidenceEstimate: ...
-
-
-class InterimConfidenceEstimator:
-    """Noisy-OR directional confidence estimator used by Phase 4 loop control.
-
-    * Neutral tool results (score ~ 0.50) add zero directional mass and do not dilute
-      high-reliability forensic hits.
-    * Opposing directional signals penalize confidence via ``(1 - opposing_mass)``.
-    * When evidence leans ``authentic`` on a post with a non-empty caption that has not
-      yet been checked by ``claim_check``, confidence is capped at ``0.55`` so the loop
-      does not stop before checking for ``misleading_context``.
-    """
-
-    def estimate(
-        self,
-        post: Post,
-        tool_results: Mapping[str, ToolResult],
-    ) -> ConfidenceEstimate:
-        prod_not_fake = 1.0
-        prod_not_auth = 1.0
-
-        for res in tool_results.values():
-            if res.reliability <= 0.0:
-                continue
-            # Ignore near-neutral noise band [0.46, 0.54] (e.g. missing EXIF 0.50, Lavf 0.54)
-            if res.score > 0.54:
-                f_i = _clamp01(res.reliability * 2.0 * (res.score - 0.50))
-                prod_not_fake *= 1.0 - f_i
-            elif res.score < 0.46:
-                a_i = _clamp01(res.reliability * 2.0 * (0.50 - res.score))
-                prod_not_auth *= 1.0 - a_i
-
-        fake_mass = _clamp01(1.0 - prod_not_fake)
-        auth_mass = _clamp01(1.0 - prod_not_auth)
-
-        if abs(fake_mass - auth_mass) < 1e-6:
-            return ConfidenceEstimate(
-                confidence=0.0,
-                direction="undecided",
-                fake_mass=round(fake_mass, 4),
-                authentic_mass=round(auth_mass, 4),
-                note="no directional evidence yet",
-            )
-
-        if fake_mass > auth_mass:
-            conf = _clamp01(fake_mass * (1.0 - auth_mass))
-            return ConfidenceEstimate(
-                confidence=round(conf, 4),
-                direction="fake",
-                fake_mass=round(fake_mass, 4),
-                authentic_mass=round(auth_mass, 4),
-                note="corroborated fake/manipulated signal",
-            )
-
-        conf = _clamp01(auth_mass * (1.0 - fake_mass))
-        note = "authentic-leaning visual/contextual signal"
-        if (post.caption or "").strip() and "claim_check" not in tool_results:
-            conf = min(conf, 0.55)
-            note = "authentic lean capped until non-empty caption is checked"
-        return ConfidenceEstimate(
-            confidence=round(conf, 4),
-            direction="authentic",
-            fake_mass=round(fake_mass, 4),
-            authentic_mass=round(auth_mass, 4),
-            note=note,
-        )
-
-
-# ---------------------------------------------------------------- handoff result for Phase 5
+# ---------------------------------------------------------------- handoff result
 class InvestigationResult(BaseModel):
-    """Complete orchestrator output for a post (no verdict label; consumed by Phase 5)."""
+    """Complete orchestrator output for a post (plus persisted Verdict when finalized)."""
 
     post_id: str
     tool_results: dict[str, ToolResult]
@@ -178,6 +104,7 @@ class InvestigationResult(BaseModel):
     executed_steps: int = Field(ge=0)
     interim_confidence: ConfidenceEstimate
     stop_reason: StopReason
+    verdict: Verdict | None = None
 
 
 # ---------------------------------------------------------------- untrusted prompt & planner
@@ -347,11 +274,7 @@ async def _acquire_step1_claim(
     now_dt: datetime,
     claim_timeout_s: float,
 ) -> tuple[str, str, bool]:
-    """Atomically claim ``(post_id, step_sequence=1)`` or take over an expired lease.
-
-    Returns ``(claim_token, claimed_at_iso, recovered_stale_claim)``.
-    Raises ``DuplicateKeyError`` if the post is already completed or actively leased.
-    """
+    """Atomically claim ``(post_id, step_sequence=1)`` or take over an expired lease."""
     claim_token = new_id()
     claimed_at_iso = _fmt_utc(now_dt)
     claim_meta = {
@@ -420,22 +343,23 @@ async def investigate_post(
     llm: LLMProvider | None = None,
     tools: Mapping[str, ForensicTool] | None = None,
     confidence_estimator: ConfidenceEstimator | None = None,
+    finalize_verdict: bool = False,
+    before_complete_claim_hook: Callable[[], Awaitable[None]] | None = None,
     now: datetime | None = None,
 ) -> InvestigationResult:
-    """Atomically claim ``(post_id, step_sequence=1)`` (or recover an expired claim) and run.
+    """Atomically claim ``(post_id, step_sequence=1)``, run tools, and optionally finalize verdict.
 
-    Raises ``pymongo.errors.DuplicateKeyError`` if ``(post.post_id, 1)`` is already
-    completed or actively claimed within ``orchestrator_claim_timeout_s``.
+    When ``finalize_verdict=True`` (used by ``run_once`` / ``run_loop``):
+    1. Runs forensic tools and writes ``step_sequence=1..K`` ``agent_logs``.
+    2. Idempotently upserts ``verdicts`` + ``verdict`` ``agent_logs`` row and transitions
+       ``posts.pipeline_status`` to ``COMPLETED``.
+    3. Marks the step-1 claim ``claim_state="completed"`` strictly LAST so any crash
+       prior to full pipeline completion remains recoverable after ``orchestrator_claim_timeout_s``.
     """
     s = settings or get_settings()
     target_db = db if db is not None else appdb.get_db(s)
     provider = llm if llm is not None else get_llm(s)
     tool_map: Mapping[str, ForensicTool] = tools if tools is not None else TOOL_REGISTRY
-    estimator: ConfidenceEstimator = (
-        confidence_estimator
-        if confidence_estimator is not None
-        else InterimConfidenceEstimator()
-    )
     now_dt = now if now is not None else utcnow()
 
     claim_token, claimed_at_iso, recovered = await _acquire_step1_claim(
@@ -444,6 +368,12 @@ async def investigate_post(
         now_dt=now_dt,
         claim_timeout_s=s.orchestrator_claim_timeout_s,
     )
+
+    if confidence_estimator is not None:
+        estimator: ConfidenceEstimator = confidence_estimator
+    else:
+        tw = await verdict_engine.load_active_tool_weights(target_db)
+        estimator = CalibratedConfidenceEstimator(settings=s, tool_weights=tw)
 
     logs: list[AgentLog] = []
     tool_results: dict[str, ToolResult] = {}
@@ -465,11 +395,7 @@ async def investigate_post(
                     "claim_token": claim_token,
                     "claimed_at": claimed_at_iso,
                     "claim_state": "in_progress",
-                    **(
-                        {"recovered_stale_claim": True}
-                        if recovered
-                        else {}
-                    ),
+                    **({"recovered_stale_claim": True} if recovered else {}),
                 }
             )
         row = AgentLog(
@@ -588,14 +514,14 @@ async def investigate_post(
 
         interim = estimator.estimate(post, tool_results)
 
-        # Stopping rule 1: interim confidence threshold reached
+        # Stopping rule 1: calibrated confidence threshold reached
         if interim.confidence >= s.orchestrator_confidence_threshold:
             for rem in list(eligible):
                 await record_skip(
                     rem,
                     "confidence_threshold_reached",
                     (
-                        f"Skipped {rem}: interim confidence {interim.confidence:.2f} "
+                        f"Skipped {rem}: calibrated confidence {interim.confidence:.2f} "
                         f"({interim.direction}) reached threshold "
                         f"{s.orchestrator_confidence_threshold:.2f}."
                     ),
@@ -623,7 +549,23 @@ async def investigate_post(
             stop_reason = "cap"
             break
 
-    # Finalize step-1 claim state to "completed" so recovery workers never re-run it
+    # 3. Optional verdict fusion, persistence, and INVESTIGATING -> COMPLETED transition
+    persisted_verdict: Verdict | None = None
+    if finalize_verdict:
+        persisted_verdict = await verdict_engine.decide_and_save(
+            post,
+            tool_results,
+            skipped_tools=skipped_tools,
+            cap_dropped_tools=cap_dropped_tools,
+            verdict_step_sequence=next_seq,
+            db=target_db,
+            settings=s,
+        )
+
+    if before_complete_claim_hook is not None:
+        await before_complete_claim_hook()
+
+    # 4. Mark step-1 claim "completed" strictly LAST so crashes before here remain recoverable
     completed_at_iso = _fmt_utc(utcnow() if now is None else now)
     await target_db[Collections.AGENT_LOGS].update_one(
         {
@@ -643,13 +585,14 @@ async def investigate_post(
         logs[0].tool_input["completed_at"] = completed_at_iso
 
     log.info(
-        "investigated %s -> ran=%s skipped=%s cap_dropped=%s conf=%.2f stop=%s%s",
+        "investigated %s -> ran=%s skipped=%s cap_dropped=%s conf=%.2f stop=%s verdict=%s%s",
         post.post_id[:8],
         list(tool_results),
         list(skipped_tools),
         cap_dropped_tools,
         interim.confidence,
         stop_reason,
+        persisted_verdict.label.value if persisted_verdict else "deferred",
         " [recovered]" if recovered else "",
     )
     return InvestigationResult(
@@ -662,6 +605,7 @@ async def investigate_post(
         executed_steps=executed_steps,
         interim_confidence=interim,
         stop_reason=stop_reason,
+        verdict=persisted_verdict,
     )
 
 
@@ -673,6 +617,8 @@ async def claim_and_investigate(
     llm: LLMProvider | None = None,
     tools: Mapping[str, ForensicTool] | None = None,
     confidence_estimator: ConfidenceEstimator | None = None,
+    finalize_verdict: bool = False,
+    before_complete_claim_hook: Callable[[], Awaitable[None]] | None = None,
     now: datetime | None = None,
 ) -> InvestigationResult | None:
     """Attempt atomic claim (or stale takeover) and investigate; return ``None`` if owned."""
@@ -684,6 +630,8 @@ async def claim_and_investigate(
             llm=llm,
             tools=tools,
             confidence_estimator=confidence_estimator,
+            finalize_verdict=finalize_verdict,
+            before_complete_claim_hook=before_complete_claim_hook,
             now=now,
         )
     except DuplicateKeyError:
@@ -700,19 +648,15 @@ async def run_once(
     tools: Mapping[str, ForensicTool] | None = None,
     confidence_estimator: ConfidenceEstimator | None = None,
     batch_size: int | None = None,
+    finalize_verdict: bool = True,
     now: datetime | None = None,
 ) -> list[InvestigationResult]:
-    """Claim and investigate one batch of unclaimed (or expired-lease) INVESTIGATING posts.
-
-    Leaves ``posts.pipeline_status == 'INVESTIGATING'`` until Phase 5 writes a Verdict.
-    """
+    """Claim, investigate, and decide verdicts for unclaimed (or expired-lease) INVESTIGATING posts."""
     s = settings or get_settings()
     limit = batch_size if batch_size is not None else s.orchestrator_batch_size
     now_dt = now if now is not None else utcnow()
     cutoff_iso = _fmt_utc(now_dt - timedelta(seconds=s.orchestrator_claim_timeout_s))
 
-    # Exclude posts that have already completed investigation OR have a fresh in-progress lease.
-    # Posts with an expired in_progress lease (claimed_at <= cutoff_iso) remain eligible for recovery.
     owned_docs = await db[Collections.AGENT_LOGS].find(
         {
             "step_sequence": 1,
@@ -752,6 +696,7 @@ async def run_once(
             llm=llm,
             tools=tools,
             confidence_estimator=confidence_estimator,
+            finalize_verdict=finalize_verdict,
             now=now_dt,
         )
         if res is not None:
@@ -770,7 +715,7 @@ async def run_loop(
     batch_size: int | None = None,
     stop_event: asyncio.Event | None = None,
 ) -> None:
-    """Continuously claim and investigate unclaimed (or timed-out) INVESTIGATING posts."""
+    """Continuously claim, investigate, and decide verdicts for INVESTIGATING posts."""
     s = settings or get_settings()
     target_db = db if db is not None else appdb.get_db(s)
     interval = poll_interval_s if poll_interval_s is not None else s.orchestrator_poll_interval_s
@@ -795,6 +740,7 @@ async def run_loop(
                 tools=tools,
                 confidence_estimator=confidence_estimator,
                 batch_size=bsize,
+                finalize_verdict=True,
             )
             processed_count = len(processed)
         except asyncio.CancelledError:

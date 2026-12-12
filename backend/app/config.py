@@ -77,6 +77,13 @@ class Settings(BaseSettings):
     orchestrator_confidence_threshold: float = Field(default=0.82, gt=0.0, le=1.0)
     orchestrator_claim_timeout_s: float = Field(default=120.0, gt=0.0)
 
+    # Verdict engine & calibration (Phase 5 Part A)
+    calibration_path: Path = REPO_ROOT / "data" / "calibration.json"
+    verdict_abstain_low: float = Field(default=0.38, ge=0.0, le=0.5)
+    verdict_abstain_high: float = Field(default=0.58, ge=0.5, le=1.0)
+    verdict_min_effective_weight: float = Field(default=0.35, ge=0.0)
+    verdict_cap_drop_penalty: float = Field(default=0.82, gt=0.0, le=1.0)
+
 
 @lru_cache
 def get_settings() -> Settings:

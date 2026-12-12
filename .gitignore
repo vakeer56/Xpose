@@ -10,4 +10,5 @@ data/authentic/*
 data/fake/*
 !data/**/.gitkeep
 data/feed/
+data/calibration.json
 backend/tests/fixtures/demo/

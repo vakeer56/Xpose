@@ -86,6 +86,12 @@ class _FakeCollection:
     def find(self, query: dict, _proj: dict | None = None):
         return _FakeCursor([dict(d) for d in self.docs if _matches(d, query)])
 
+    async def find_one(self, query: dict, _proj: dict | None = None):
+        for d in self.docs:
+            if _matches(d, query):
+                return dict(d)
+        return None
+
     async def insert_one(self, doc: dict):
         if self._unique_pair is not None:
             k1, k2 = self._unique_pair
@@ -558,7 +564,7 @@ async def _concurrent_workers_mongo_scenario(tmp_path: Path) -> str:
         assert {r.post_id for r in all_results} == {f"race_post_{i}" for i in range(4)}
         assert all(count == 1 for count in invocations.values()), dict(invocations)
 
-        # A follow-up poll finds 0 unclaimed INVESTIGATING posts, while pipeline_status stays INVESTIGATING
+        # A follow-up poll finds 0 INVESTIGATING posts because all 4 transitioned to COMPLETED
         w3 = await orchestrator.run_once(db, settings=settings, tools=instrumented_tools)
         assert w3 == []
 
@@ -566,7 +572,10 @@ async def _concurrent_workers_mongo_scenario(tmp_path: Path) -> str:
             pid = f"race_post_{i}"
             post_doc = await db[Collections.POSTS].find_one({"post_id": pid}, {"_id": 0})
             assert post_doc is not None
-            assert post_doc["pipeline_status"] == PipelineStatus.INVESTIGATING.value
+            assert post_doc["pipeline_status"] == PipelineStatus.COMPLETED.value
+
+            verdict_doc = await db[Collections.VERDICTS].find_one({"post_id": pid}, {"_id": 0})
+            assert verdict_doc is not None
 
             post_logs = await (
                 db[Collections.AGENT_LOGS]
@@ -575,9 +584,10 @@ async def _concurrent_workers_mongo_scenario(tmp_path: Path) -> str:
                 .to_list(length=20)
             )
             seqs = [row["step_sequence"] for row in post_logs]
-            # Step 0 (triage) + steps 1..K (orchestrator) with zero duplicates or leftover __claim__
+            # Step 0 (triage) + steps 1..K (orchestrator) + final verdict log row
             assert seqs == list(range(len(post_logs)))
             assert post_logs[0]["tool_name"] == "triage"
+            assert post_logs[-1]["tool_name"] == "verdict"
             assert all(row["tool_name"] != "__claim__" for row in post_logs)
 
         return "ok"
@@ -663,9 +673,11 @@ def test_stale_claim_from_crashed_worker_is_recovered_after_timeout(tmp_path):
     assert recovered[0].cap_dropped_tools == ["claim_check"]
 
     logs = sorted(db[Collections.AGENT_LOGS].docs, key=lambda d: d["step_sequence"])
-    assert [row["step_sequence"] for row in logs] == [1, 2, 3, 4]
+    assert [row["step_sequence"] for row in logs] == [1, 2, 3, 4, 5]
+    assert logs[-1]["tool_name"] == "verdict"
     assert logs[0]["tool_input"]["claim_state"] == "completed"
     assert logs[0]["tool_input"]["recovered_stale_claim"] is True
+    assert db[Collections.POSTS].docs[0]["pipeline_status"] == PipelineStatus.COMPLETED.value
 
     # 3. Once completed, even far in the future (+1 hour), it is never re-claimed
     later = run(

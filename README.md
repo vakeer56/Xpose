@@ -11,70 +11,69 @@ disinformation, and returns an evidence-backed verdict: **detect → verify → 
 - **Phase 0:** FastAPI app (`/health`), MongoDB connection + indexes, pydantic models for every collection, LLM wrapper with mock mode.
 - **Phase 1:** Manifest validator and multi-platform feed simulator with coordinated campaigns and strict label isolation.
 - **Phase 2:** Automatic background watcher loop, configurable single-module triage scoring, step-0 `agent_logs` breakdown rows, and a dev-split threshold tuner (`eval.tune_triage`).
-- **Phase 3:** Forensic tools behind `run(post) -> ToolResult{score, finding, reliability, details}`:
-  - `metadata.py`: EXIF / IPTC `DigitalSourceType` XMP / PNG text / container inspection (`trainedAlgorithmicMedia` vs `compositeWithTrainedAlgorithmicMedia` / Apple Photos Clean Up vs `minorHumanEdits` vs `digitalCapture`/`computationalCapture`, lowered reliability on missing EXIF and `FFmpeg`/`Lavf` transcode tags, and `camera_exif_present` + `marker_type` in `details`).
-  - `provenance.py`: 64-bit `imagehash` `dHash` split into **8×8-bit bands** in `media_fingerprints` (guarantees candidate retrieval up to Hamming distance `7` with bounded `.limit(...)` indexed queries and exact Python Hamming verification; treats benign duplicate reshares neutrally unless paired with a conflicting caption or multi-young-account coordination).
-  - `classifier.py`: swappable `ClassifierBackend` interface (`mock` default or lazy-loaded `huggingface`) with OpenCV video keyframe sampling.
-  - `claim_check.py`: routes claim extraction through `app.llm` (with an offline deterministic mock fallback) and checks claims strictly against local [data/trusted_facts.json](data/trusted_facts.json) with zero network access.
-- **Phase 4:** LLM Orchestrator (`orchestrator.py`):
-  - Atomically claims `INVESTIGATING` posts using a unique `(post_id, step_sequence)` index on `agent_logs` (`step_sequence=1` lock before executing tools, leaving `pipeline_status="INVESTIGATING"` until Phase 5 writes a verdict).
-  - Treats `post.caption` as untrusted data inside escaped `<untrusted_caption>` delimiters, validates LLM planner output strictly against remaining eligible tools, and forbids LLM label emission.
-  - Logs both executed tools and skipped tools (with skip reasons) to `agent_logs` (`step_sequence = 1..K`) and returns `InvestigationResult` (`tool_results`, `skipped_tools`, `interim_confidence`, `stop_reason` in `{"confidence", "cap", "exhausted"}`).
+- **Phase 3:** Forensic tools behind `run(post) -> ToolResult{score, finding, reliability, details}` (`metadata.py`, `provenance.py`, `classifier.py`, `claim_check.py`).
+- **Phase 4:** LLM Orchestrator (`orchestrator.py`) with atomic lease-based claiming on unique `agent_logs (post_id, step_sequence)`, automatic stale-claim recovery after timeout, prompt-injection caption sandboxing, skipped-tool & `cap_dropped_tools` logging, and fault isolation.
+- **Phase 5 (Part A):** Verdict Engine & Dev-Split Calibration (`verdict.py`, `eval/fit_calibration.py`):
+  - Seeds `tool_weights` version 1 idempotently on startup (`(tool, version)` unique upsert) and records the exact `tool_weight_versions` map used by every verdict in `agent_logs` (`tool_name="verdict"`) and `Evidence.note`.
+  - Replaces `InterimConfidenceEstimator` with `CalibratedConfidenceEstimator` backed by Platt logistic parameters loaded from `data/calibration.json` (with sensible defaults when absent).
+  - Disambiguates `AUTHENTIC | MANIPULATED | AI_GENERATED | MISLEADING_CONTEXT | UNCERTAIN` (using `camera_exif_present` + `marker_type` so composite AI edits on real captures like Apple Photos Clean Up become `MANIPULATED`, not `AI_GENERATED`), generates deterministic plain-language `summary` and `counterfactual` explanations, idempotently upserts `verdicts` + transitions `posts.pipeline_status` to `COMPLETED`, and marks the step-1 claim `completed` strictly last for crash recovery.
 
 > **Disclaimer on `CLASSIFIER_PROVIDER=mock`:** The default mock visual classifier (`MockClassifierBackend`) is a lightweight pixel-statistics stub that **only keeps the pipeline runnable offline without API keys or model weight downloads—it is not a real deepfake or AI-image detector.** Set `CLASSIFIER_PROVIDER=huggingface` (with a real pretrained vision detector model) or inject a real `ClassifierBackend` for actual visual detection.
+
+## Confidence & Calibration Semantics
+
+Let $P(\text{non-authentic}) = \sigma(a \cdot z + b) \in [0, 1]$ be the Platt-calibrated posterior probability that a post is non-authentic, computed from reliability-weighted (`tool_weight * reliability`) log-odds $z$ over executed tools (skipped tools are treated as **not run**, zero-reliability results carry weight `0`, and `cap_dropped_tools` shrink $|z|$ toward uncertainty):
+
+- **Non-authentic labels (`MANIPULATED`, `AI_GENERATED`, `MISLEADING_CONTEXT`):** `confidence` is explicitly calibrated **$P(\text{non-authentic})$** (when $P(\text{non-authentic}) \ge \text{VERDICT\_ABSTAIN\_HIGH}$, default `0.58`), while the specific sub-label is chosen by forensic provenance/context rules.
+- **`AUTHENTIC`:** `confidence` is calibrated **$1 - P(\text{non-authentic}) = P(\text{authentic})$** (when $P(\text{non-authentic}) \le \text{VERDICT\_ABSTAIN\_LOW}$, default `0.38`, and no substantive caption was dropped by the step cap).
+- **`UNCERTAIN` (`abstained = true`):** Returned when $P(\text{non-authentic})$ falls inside the abstain band `(0.38, 0.58)`, directional evidence weight is below `VERDICT_MIN_EFFECTIVE_WEIGHT`, high-reliability visual signals directly conflict, or `claim_check` was dropped by the step cap on an authentic-leaning post with a substantive caption (`confidence = 0.0` when zero directional evidence exists, else capped at `<= 0.57`).
 
 ## Layout
 
 ```
 backend/
   app/
-    main.py          FastAPI app (/health + watcher & orchestrator lifespan tasks)
+    main.py          FastAPI app (/health + watcher/orchestrator lifespan + tool_weights v1 seed)
     config.py        agent settings from env / .env
-    db.py            async MongoDB client, collections, unique indexes
+    db.py            async MongoDB client, collections, unique indexes, tool_weights seeder
     models.py        pydantic schemas + ToolResult / Verdict contracts
     llm.py           provider wrapper (mock | openai_compatible)
     watcher.py       async polling loop for NEW posts + step-0 agent_logs
     triage.py        configurable triage scoring module
-    orchestrator.py  LLM tool planner, atomic claiming, interim confidence & step-1..K logs
+    orchestrator.py  LLM tool planner, recoverable lease claiming, step-1..K logs
+    verdict.py       reliability-weighted fusion, calibration, disambiguation, abstain & COMPLETED
     tools/           metadata.py, provenance.py, classifier.py, claim_check.py
-    verdict.py       (Phase 5 stub)
   simulator/         feed simulator ("the outside world"); writes posts + ground_truth
-  eval/              evaluation only (schemas.py, tune_triage.py); sole reader of ground_truth
+  eval/              evaluation & offline calibration only (schemas.py, tune_triage.py, fit_calibration.py)
   scripts/           CLI utilities (validate_manifest)
   tests/
 frontend/            React dashboard (later phase)
-data/                manifest.csv, trusted_facts.json, media you supply; feed/ = simulator copies
+data/                manifest.csv, trusted_facts.json, calibration.json (optional), feed/
 ```
 
-## Requirements
-
-- Python 3.11+ and [uv](https://docs.astral.sh/uv/)
-- MongoDB on `localhost:27017` (optional for unit tests; `/health` reports `db: unavailable` without it).
-  Quick option: `docker run -d -p 27017:27017 --name xpose-mongo mongo:7`
-
-## Run Backend (Auto-Starts Watcher & Orchestrator)
+## Run Backend (Auto-Starts Full Pipeline: Watcher → Orchestrator → Verdict)
 
 ```bash
 cp .env.example .env          # defaults to LLM_PROVIDER=mock, CLASSIFIER_PROVIDER=mock
 cd backend
-uv sync                       # creates .venv with app + dev deps
+uv sync
 uv run uvicorn app.main:app --reload
-curl localhost:8000/health    # {"status":"ok","db":"ok","llm_provider":"mock"}
+curl localhost:8000/health
 ```
 
-## Validate Manifest, Run Simulator & Tune Triage Threshold
+## Validate Manifest, Stream Feed, Tune Triage & Fit Calibration
 
 ```bash
 cd backend
-# Validate data/manifest.csv (or pass --manifest PATH)
 uv run python -m scripts.validate_manifest
-
-# Stream posts into MongoDB (pass --reset to clear posts, ground_truth, and data/feed/)
 uv run python -m simulator.run --interval 2
 
-# Sweep triage thresholds on the dev split and report fake recall & pass-through
+# Offline evaluation & calibration (reads split="dev" ONLY; never touches held-out test split)
 uv run python -m eval.tune_triage --split dev
+uv run python -m eval.fit_calibration
 ```
+
+If `split="dev"` has fewer than 10 samples or only one class, `fit_calibration` falls back to identity defaults (`slope=1.0, intercept=0.0`) and states the fallback reason clearly in its output.
 
 ## Test
 
@@ -83,14 +82,8 @@ cd backend
 uv run pytest -v
 ```
 
-MongoDB integration tests use throwaway `xpose_test*` databases and are skipped automatically if MongoDB is unreachable.
-
-## Configuration
-
-All config lives in `.env` (see [.env.example](.env.example)), including LLM settings, watcher/triage parameters, `CLASSIFIER_PROVIDER`, `PROVENANCE_*` lookup bounds, `TRUSTED_FACTS_PATH`, and orchestrator controls (`ORCHESTRATOR_ENABLED`, `ORCHESTRATOR_MAX_STEPS=3`, `ORCHESTRATOR_CONFIDENCE_THRESHOLD=0.82`).
-
 ## Hard rules enforced in code
 
-- Agent code under `backend/app/` never references `ground_truth`, `manifest.csv`, `eval`, or `simulator`; `tests/test_isolation.py` fails if it does.
+- Agent code under `backend/app/` (including `verdict.py`) never references `ground_truth`, `manifest.csv`, `eval`, or `simulator`; `tests/test_isolation.py` verifies both token absence and AST imports.
 - Posted media is copied to `data/feed/<uuid>.<ext>` and `posts` documents contain zero label fields (`tests/test_simulator.py`).
 - Every forensic tool returns `ToolResult{score, finding, reliability, details}`.

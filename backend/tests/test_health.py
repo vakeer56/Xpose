@@ -12,6 +12,7 @@ def test_health_ok_with_db(monkeypatch):
 
     monkeypatch.setattr(db, "ping", fake_ping)
     monkeypatch.setattr(db, "ensure_indexes", noop)
+    monkeypatch.setattr(db, "seed_default_tool_weights", noop)
     monkeypatch.setattr(watcher, "run_loop", noop)
     monkeypatch.setattr(orchestrator, "run_loop", noop)
     with TestClient(main.app) as client:

@@ -10,8 +10,10 @@ import logging
 
 from pymongo import ASCENDING, AsyncMongoClient
 from pymongo.asynchronous.database import AsyncDatabase
+from pymongo.errors import DuplicateKeyError
 
 from app.config import Settings, get_settings
+from app.models import ToolWeight
 
 log = logging.getLogger(__name__)
 
@@ -82,6 +84,42 @@ async def ensure_indexes(db: AsyncDatabase | None = None) -> None:
     await db[Collections.TOOL_WEIGHTS].create_index(
         [("tool", ASCENDING), ("version", ASCENDING)], unique=True
     )
+
+
+DEFAULT_INITIAL_TOOL_WEIGHTS: dict[str, float] = {
+    "metadata": 1.0,
+    "provenance": 1.0,
+    "classifier": 1.0,
+    "claim_check": 1.0,
+}
+
+
+async def seed_default_tool_weights(db: AsyncDatabase | None = None) -> None:
+    """Idempotently seed version-1 baseline weights for all forensic tools.
+
+    Safe across concurrent startups: relies on the unique ``(tool, version)`` index
+    plus ``$setOnInsert`` upsert and tolerates concurrent ``DuplicateKeyError`` races.
+    """
+    db = db if db is not None else get_db()
+    await db[Collections.TOOL_WEIGHTS].create_index(
+        [("tool", ASCENDING), ("version", ASCENDING)], unique=True
+    )
+    for tool_name, weight in DEFAULT_INITIAL_TOOL_WEIGHTS.items():
+        row = ToolWeight(
+            tool=tool_name,
+            weight=weight,
+            version=1,
+            reason="initial_default_v1",
+        )
+        try:
+            await db[Collections.TOOL_WEIGHTS].update_one(
+                {"tool": tool_name, "version": 1},
+                {"$setOnInsert": row.model_dump(mode="json")},
+                upsert=True,
+            )
+        except DuplicateKeyError:
+            # Another process won the concurrent first-time upsert on (tool, 1)
+            continue
 
 
 async def close() -> None:

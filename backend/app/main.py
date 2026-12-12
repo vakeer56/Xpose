@@ -22,6 +22,7 @@ async def lifespan(app: FastAPI):
     logging.basicConfig(level=settings.log_level)
     if await db.ping():
         await db.ensure_indexes()
+        await db.seed_default_tool_weights()
         log.info("Connected to MongoDB at %s (db=%s)", settings.mongo_uri, settings.mongo_db)
     else:
         log.warning("MongoDB unreachable at %s; starting anyway", settings.mongo_uri)
