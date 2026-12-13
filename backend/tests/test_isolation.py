@@ -6,6 +6,7 @@ import ast
 from pathlib import Path
 
 APP_DIR = Path(__file__).resolve().parents[1] / "app"
+SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "scripts"
 FORBIDDEN = (
     "ground_truth",
     "groundtruth",
@@ -59,4 +60,31 @@ def test_verdict_and_all_app_modules_have_zero_eval_or_simulator_ast_imports():
                 top = node.module.split(".")[0]
                 if top in FORBIDDEN_TOP_MODULES:
                     bad_imports.append(f"{path.relative_to(APP_DIR)}: from {node.module}")
+    assert not bad_imports, bad_imports
+
+
+def test_scripts_and_demo_never_read_ground_truth():
+    """Only eval/ may read ground_truth; scripts/ (including demo.py) must not."""
+    py_files = list(SCRIPTS_DIR.rglob("*.py"))
+    assert (SCRIPTS_DIR / "demo.py") in py_files
+
+    gt_tokens = ("ground_truth", "groundtruth", "eval.schemas")
+    offenders = [
+        f"{path.relative_to(SCRIPTS_DIR)}: {token}"
+        for path in py_files
+        for token in gt_tokens
+        if token in path.read_text(encoding="utf-8").lower()
+    ]
+    assert not offenders, offenders
+
+    bad_imports: list[str] = []
+    for path in py_files:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module == "eval.schemas":
+                bad_imports.append(f"{path.relative_to(SCRIPTS_DIR)}: from {node.module}")
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == "eval.schemas":
+                        bad_imports.append(f"{path.relative_to(SCRIPTS_DIR)}: import {alias.name}")
     assert not bad_imports, bad_imports

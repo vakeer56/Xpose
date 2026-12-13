@@ -24,8 +24,11 @@ disinformation, and returns an evidence-backed verdict: **detect → verify → 
 - **Phase 7 (Reviewer in the Loop & Versioned Tool Weights):**
   - Crash-safe, idempotent confirm/override workflow (`backend/app/reviews.py`, `POST /api/verdicts/{verdict_id}/review`, `GET /api/tool-weights`) storing `Review` rows (with `original_label` & `original_confidence`), updating `human_review_state` (`CONFIRMED` / `OVERRIDDEN`), recomputing `priority_score` (so overridden-to-`AUTHENTIC` drops down the queue), and guarding reviewed verdicts from automated reprocessing or campaign updates.
   - Directional overrides append a synchronized new `version` across all four tools in `tool_weights` (never editing old rows, skipping `UNCERTAIN` overrides), used automatically by later verdicts (with `TOOL_WEIGHTS_VERSION` pinning ready for evaluation) and displayed with before/after diffs in the Proof Card and `Weights` dashboard tab.
+- **Phase 8 (Evaluation, One-Command Demo & Documentation):**
+  - Pinned-version offline evaluator (`backend/eval/evaluate.py`) reading `ground_truth` only inside `eval/`, re-scoring deterministically from logged forensic `tool_results` with a pinned `TOOL_WEIGHTS_VERSION` and calibration file, outputting Markdown and JSON with abstention-excluded and abstention-as-miss metrics, `UNCERTAIN` column, `(n=...)` sample counts, small-sample warnings, 5-bin calibration table (ECE + Brier), per-`fake_type` and `dev`/`test` splits, fragile verdict count, eval-only campaign recall, `--held-out-generator`, and mock-classifier warnings.
+  - One-command demo runner (`demo.sh` / `backend/scripts/demo.py`) that copies user-supplied `manifest.csv`, `trusted_facts.json`, `calibration.json`, and media into a fresh data folder (refusing an empty manifest unless `--smoke-test` is passed), resets a separate demo database, launches the backend, Vite dashboard, and simulator, waits for completion, runs evaluation, and cleans up child processes on exit.
 
-> **Disclaimer on `CLASSIFIER_PROVIDER=mock`:** The default mock visual classifier (`MockClassifierBackend`) is a lightweight pixel-statistics stub that **only keeps the pipeline runnable offline without API keys or model weight downloads—it is not a real deepfake or AI-image detector.** Set `CLASSIFIER_PROVIDER=huggingface` (with a real pretrained vision detector model) or inject a real `ClassifierBackend` for actual visual detection.
+> **Disclaimer on `CLASSIFIER_PROVIDER=mock`:** The default mock visual classifier (`MockClassifierBackend`) is a lightweight pixel-statistics stub that **only keeps the pipeline runnable offline without API keys or model weight downloads—it is not a real deepfake or AI-image detector.** To use a real pretrained vision detector (`dima806/ai_vs_real_image_detection`), install the optional `ml` extra (`cd backend && uv sync --extra ml`, which adds pinned `transformers` and CPU-only `torch`) and set `CLASSIFIER_PROVIDER=huggingface` and `CLASSIFIER_MODEL=dima806/ai_vs_real_image_detection` in `.env` (then re-fit calibration on `split=dev`).
 
 > **Simulation-tuned timing note (`CAMPAIGN_BURST_MAX_MEDIAN_GAP_S`):** The default `1.5s` synchronized-burst median inter-arrival threshold is **simulation-tuned** to sit between the sandbox simulator's `1.0s` campaign burst cadence (`SIM_CAMPAIGN_BURST_S`) and its `3.0s` normal feed interval (`SIM_INTERVAL_S`), preventing false campaign alerts on organic reshares at the simulator's normal pace. Real production deployments would tune this parameter to observed platform traffic baselines.
 
@@ -36,6 +39,24 @@ Let $P(\text{non-authentic}) = \sigma(a \cdot z + b) \in [0, 1]$ be the Platt-ca
 - **Non-authentic labels (`MANIPULATED`, `AI_GENERATED`, `MISLEADING_CONTEXT`):** `confidence` is explicitly calibrated **$P(\text{non-authentic})$** (minus `SELF_CHECK_FRAGILE_PENALTY` when `fragile=true`), while the specific sub-label is chosen by forensic provenance/context rules.
 - **`AUTHENTIC`:** `confidence` is calibrated **$1 - P(\text{non-authentic}) = P(\text{authentic})$** (minus `SELF_CHECK_FRAGILE_PENALTY` when `fragile=true`). Pure campaign coordination never turns an `AUTHENTIC` verdict into a non-authentic one.
 - **`UNCERTAIN` (`abstained = true`):** Returned when $P(\text{non-authentic})$ falls inside the abstain band `(0.38, 0.58)`, directional evidence weight is below `VERDICT_MIN_EFFECTIVE_WEIGHT`, high-reliability visual signals directly conflict, `claim_check` was dropped by the step cap on an authentic-leaning post with a substantive caption, or `AUTHENTIC` rested solely on spoofable EXIF without a visual classifier run.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  Sim["Feed Simulator\n(simulator/)"] -->|posts + media| DB[("MongoDB\nposts, agent_logs,\nverdicts, campaigns,\ntool_weights")]
+  Sim -.->|eval-only labels| GT[("ground_truth\n(eval-only)")]
+  DB --> Watcher["Watcher + Triage\n(watcher.py, triage.py)"]
+  Watcher --> Orch["LLM Orchestrator\n(orchestrator.py)"]
+  Orch --> Tools["Forensic Tools\nMetadata, Provenance,\nClassifier, Claim Check"]
+  Tools --> Verdict["Verdict Engine + Self-Check\n+ Campaign Detection"]
+  Verdict --> DB
+  DB -->|REST + SSE| UI["React Dashboard\n(frontend/)"]
+  UI -->|Confirm / Override| Review["Review State Machine\n(reviews.py)"]
+  Review -->|New versioned weights| DB
+  DB --> Eval["Evaluator\n(eval/evaluate.py)"]
+  GT -.-> Eval
+```
 
 ## Layout
 
@@ -56,11 +77,26 @@ backend/
     campaign.py      anchored campaign alerts & PENDING-only retroactive promotion
     tools/           metadata.py, provenance.py, classifier.py, claim_check.py
   simulator/         feed simulator ("the outside world"); writes posts + ground_truth
-  eval/              evaluation & offline calibration only (schemas.py, tune_triage.py, fit_calibration.py)
-  scripts/           CLI utilities (validate_manifest)
+  eval/              evaluation & offline calibration only (schemas.py, tune_triage.py, fit_calibration.py, evaluate.py)
+  scripts/           CLI utilities (validate_manifest.py, demo.py)
   tests/
+demo.sh              one-command end-to-end demo launcher
 frontend/            React + Vite + TypeScript live dashboard (feed, queue, proof card, campaigns, provenance)
 data/                manifest.csv, trusted_facts.json, calibration.json (optional), feed/
+```
+
+## One-Command Demo
+
+With MongoDB running locally and your media + `data/manifest.csv` in place:
+
+```bash
+./demo.sh
+```
+
+Or run a quick pipeline smoke test with synthetic placeholder fixtures (its evaluation metrics are meaningless and flagged as such):
+
+```bash
+./demo.sh --smoke-test --no-serve
 ```
 
 ## Run End-to-End (3 Terminals)
@@ -83,9 +119,10 @@ cd backend
 uv run python -m scripts.validate_manifest
 uv run python -m simulator.run --interval 2
 
-# Optional offline evaluation utilities
+# Optional offline evaluation & tuning utilities
 uv run python -m eval.tune_triage --split dev
 uv run python -m eval.fit_calibration
+uv run python -m eval.evaluate --weights-version 1 --output /tmp/eval_report.md --json-output /tmp/eval_report.json
 ```
 
 ## Test
@@ -97,6 +134,13 @@ cd frontend && npm test && npm run build
 
 ## Hard rules enforced in code
 
-- Agent code under `backend/app/` (including `verdict.py` and `campaign.py`) never references `ground_truth`, `manifest.csv`, `campaign_id`, `eval`, or `simulator`; `tests/test_isolation.py` verifies both token absence and AST imports.
+- Agent code under `backend/app/` (including `verdict.py` and `campaign.py`) and `backend/scripts/` (including `demo.py`) never references `ground_truth`, `manifest.csv`, `campaign_id`, or `eval.schemas`; `tests/test_isolation.py` verifies both token absence and AST imports.
 - Posted media is copied to `data/feed/<uuid>.<ext>` and `posts` documents contain zero label fields (`tests/test_simulator.py`).
 - Every forensic tool returns `ToolResult{score, finding, reliability, details}`.
+
+## Responsible AI & Limitations
+
+- **Scope (Detection & Verification Only):** Xpose is designed strictly for media forensics, provenance tracing, claim verification, and coordinated-campaign flagging—not automated takedowns, censorship, or user profiling.
+- **Human-in-the-Loop Review:** Flagged posts are ranked in a reviewer queue with plain-language summaries, per-tool evidence, confidence scores, fragility indicators, and counterfactuals so a human reviewer can confirm or override every verdict.
+- **Sandbox-Only Data:** All posts, accounts, and engagement counts come from a local simulated feed (`data/manifest.csv` and `simulator/`). No real platforms are scraped and no real personal data is processed.
+- **Small-Sample & Mock-Mode Caveats:** Small-sample sandbox evaluation results do not represent real-world accuracy. When `CLASSIFIER_PROVIDER=mock` is used, visual detection is a deterministic offline pixel-statistics stub rather than a real deepfake/AI-image model, and `eval.evaluate` prints a prominent warning so stub metrics are never mistaken for real detection performance.

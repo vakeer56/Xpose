@@ -126,3 +126,25 @@ def test_classifier_decodes_real_video_and_falls_back_on_placeholder_video(tmp_p
     assert res_dummy.score == 0.50
     assert res_dummy.reliability == 0.0
     assert res_dummy.details["decodable_frames"] == 0
+
+
+def test_huggingface_backend_label_mapping_and_offline_predict(tmp_path):
+    pytest.importorskip("transformers")
+    pytest.importorskip("torch")
+
+    # Simulate dima806/ai_vs_real_image_detection's id2label={0: 'REAL', 1: 'FAKE'} offline
+    backend = classifier.HuggingFaceClassifierBackend.__new__(classifier.HuggingFaceClassifierBackend)
+    backend.model_name = "dima806/ai_vs_real_image_detection"
+    backend._pipe = lambda _img: [
+        {"label": "FAKE", "score": 0.91},
+        {"label": "REAL", "score": 0.09},
+    ]
+
+    img_path = write_authentic_noisy_photo(tmp_path / "hf_sample.png", size=64)
+    res = run(classifier.run(make_post(img_path), backend=backend))
+
+    assert res.score == pytest.approx(0.91)
+    assert res.reliability == pytest.approx(0.78)
+    assert res.details["provider"] == "huggingface"
+    assert res.details["mock"] is False
+    assert res.details["model_name"] == "dima806/ai_vs_real_image_detection"

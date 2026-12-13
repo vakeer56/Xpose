@@ -15,6 +15,20 @@ dependencies = [
     "opencv-python-headless>=5.1.0.95",
 ]
 
+[project.optional-dependencies]
+ml = [
+    "transformers==4.51.3",
+    "torch==2.6.0",
+]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+
 [dependency-groups]
 dev = [
     "httpx2>=2.18.1",
