@@ -46,6 +46,7 @@ from app.models import (
     utcnow,
 )
 from app.tools import TOOL_REGISTRY, ForensicTool
+from app.tools.classifier import ClassifierBackend
 from app.verdict import (
     CalibratedConfidenceEstimator,
     ConfidenceEstimate,
@@ -343,6 +344,7 @@ async def investigate_post(
     llm: LLMProvider | None = None,
     tools: Mapping[str, ForensicTool] | None = None,
     confidence_estimator: ConfidenceEstimator | None = None,
+    classifier_backend: ClassifierBackend | None = None,
     finalize_verdict: bool = False,
     before_complete_claim_hook: Callable[[], Awaitable[None]] | None = None,
     now: datetime | None = None,
@@ -560,6 +562,8 @@ async def investigate_post(
             verdict_step_sequence=next_seq,
             db=target_db,
             settings=s,
+            classifier_backend=classifier_backend,
+            llm=provider,
         )
 
     if before_complete_claim_hook is not None:
@@ -617,6 +621,7 @@ async def claim_and_investigate(
     llm: LLMProvider | None = None,
     tools: Mapping[str, ForensicTool] | None = None,
     confidence_estimator: ConfidenceEstimator | None = None,
+    classifier_backend: ClassifierBackend | None = None,
     finalize_verdict: bool = False,
     before_complete_claim_hook: Callable[[], Awaitable[None]] | None = None,
     now: datetime | None = None,
@@ -630,6 +635,7 @@ async def claim_and_investigate(
             llm=llm,
             tools=tools,
             confidence_estimator=confidence_estimator,
+            classifier_backend=classifier_backend,
             finalize_verdict=finalize_verdict,
             before_complete_claim_hook=before_complete_claim_hook,
             now=now,
@@ -647,6 +653,7 @@ async def run_once(
     llm: LLMProvider | None = None,
     tools: Mapping[str, ForensicTool] | None = None,
     confidence_estimator: ConfidenceEstimator | None = None,
+    classifier_backend: ClassifierBackend | None = None,
     batch_size: int | None = None,
     finalize_verdict: bool = True,
     now: datetime | None = None,
@@ -696,6 +703,7 @@ async def run_once(
             llm=llm,
             tools=tools,
             confidence_estimator=confidence_estimator,
+            classifier_backend=classifier_backend,
             finalize_verdict=finalize_verdict,
             now=now_dt,
         )

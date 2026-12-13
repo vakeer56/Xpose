@@ -84,6 +84,42 @@ class Settings(BaseSettings):
     verdict_min_effective_weight: float = Field(default=0.35, ge=0.0)
     verdict_cap_drop_penalty: float = Field(default=0.82, gt=0.0, le=1.0)
 
+    # Adversarial self-check & perturbation robustness test (Phase 5 Part B)
+    self_check_enabled: bool = True
+    self_check_jpeg_quality: int = Field(default=65, ge=10, le=95)
+    self_check_resize_scale: float = Field(default=0.75, gt=0.1, le=1.0)
+    self_check_crop_fraction: float = Field(default=0.88, gt=0.2, le=1.0)
+    self_check_fragile_penalty: float = Field(default=0.15, ge=0.0, le=0.5)
+    self_check_uncorroborated_clf_discount: float = Field(default=0.78, gt=0.0, le=1.0)
+
+    # Coordinated campaign detection (Phase 5 Part B)
+    campaign_enabled: bool = True
+    campaign_window_minutes: float = Field(default=60.0, gt=0.0)
+    campaign_min_accounts: int = Field(default=3, ge=2)
+    campaign_min_young_accounts: int = Field(default=3, ge=2)
+    # Simulation-tuned setting: default 1.5s sits between the feed simulator's 1.0s campaign
+    # burst cadence (SIM_CAMPAIGN_BURST_S) and its 3.0s normal stream cadence (SIM_INTERVAL_S).
+    # Real deployments should tune this threshold to observed organic platform inter-arrival traffic.
+    campaign_burst_max_median_gap_s: float = Field(default=1.5, ge=0.0)
+    campaign_coordination_logit_boost: float = Field(default=0.55, ge=0.0)
+
+    # Deterministic, explainable harm-potential keyword rules for priority_score (no LLM call)
+    harm_keywords_civic: tuple[str, ...] = (
+        "election", "polling", "ballot", "voting", "parliament", "minister", "official", "precinct",
+    )
+    harm_keywords_emergency: tuple[str, ...] = (
+        "flood", "flooding", "dam", "collapsed", "burst", "evacuate", "evacuation",
+        "explosion", "derailment", "tunnel collapse", "fire", "riot", "stampede",
+    )
+    harm_keywords_financial: tuple[str, ...] = (
+        "central bank", "reserve bank", "withdrawals", "froze", "frozen", "deposits",
+        "seizing", "bank holiday", "interest rate",
+    )
+    harm_keywords_health: tuple[str, ...] = (
+        "tap water", "drinking water", "water supply", "poisoned", "toxic", "boil order",
+        "arsenic", "contaminated", "outbreak",
+    )
+
 
 @lru_cache
 def get_settings() -> Settings:

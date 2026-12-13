@@ -3,6 +3,7 @@ from pydantic import ValidationError
 
 from app.models import (
     AgentLog,
+    CampaignAlert,
     Evidence,
     HumanReviewState,
     MediaType,
@@ -13,8 +14,10 @@ from app.models import (
     ProvenanceRelation,
     Review,
     ReviewAction,
+    SelfCheckInfo,
     ToolResult,
     ToolWeight,
+    VariantCheck,
     Verdict,
     VerdictLabel,
 )
@@ -63,12 +66,13 @@ def test_verdict_and_contract():
         counterfactual="Valid camera EXIF would lower this.",
     )
     assert v.human_review_state is HumanReviewState.PENDING
+    assert v.fragile is False
     c = v.to_contract().model_dump(mode="json")
     assert set(c) == {
         "post_id", "label", "confidence", "priority", "summary",
-        "evidence", "abstained", "counterfactual",
+        "evidence", "abstained", "fragile", "self_check", "counterfactual",
     }
-    assert c["priority"] == 0.6 and c["label"] == "AI_GENERATED"
+    assert c["priority"] == 0.6 and c["label"] == "AI_GENERATED" and c["fragile"] is False
     with pytest.raises(ValidationError):
         Verdict(post_id="p", label="FAKE", confidence=0.5, priority_score=0.1, summary="")
     with pytest.raises(ValidationError):
@@ -81,6 +85,20 @@ def test_other_collections():
     ProvenanceEdge(source_post="a", target_post="b", hash_distance=3,
                    relation=ProvenanceRelation.EDITED_COPY)
     ToolWeight(tool="classifier", weight=1.0, version=1)
+    CampaignAlert(
+        anchor_post_id="p0",
+        post_ids=["p0", "p1", "p2"],
+        author_handles=["@a", "@b", "@c"],
+        platform_types=[PlatformType.SOCIAL, PlatformType.MESSAGING],
+        young_account_count=3,
+        verdict_labels={"p0": VerdictLabel.AI_GENERATED},
+        severity="high",
+    )
+    SelfCheckInfo(
+        ran_perturbation_test=True,
+        variants=[VariantCheck(variant="jpeg_q65", classifier_score=0.2, resulting_label=VerdictLabel.AUTHENTIC, flipped=True)],
+        flipped_variants=["jpeg_q65"],
+    )
     r = ToolResult(score=0.2, finding="no anomalies", reliability=0.7)
     assert r.details == {}
     with pytest.raises(ValidationError):
@@ -92,7 +110,7 @@ def test_all_app_modules_import():
 
     for name in [
         "app.main", "app.config", "app.db", "app.models", "app.llm",
-        "app.watcher", "app.triage", "app.orchestrator", "app.verdict",
+        "app.watcher", "app.triage", "app.orchestrator", "app.verdict", "app.campaign",
         "simulator.run", "simulator.manifest", "scripts.validate_manifest", "app.tools.metadata", "app.tools.provenance",
         "app.tools.classifier", "app.tools.claim_check",
         "eval.schemas", "eval.tune_triage", "eval.fit_calibration",

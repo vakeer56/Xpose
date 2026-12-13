@@ -26,6 +26,7 @@ class Collections:
     PROVENANCE_EDGES = "provenance_edges"
     MEDIA_FINGERPRINTS = "media_fingerprints"
     TOOL_WEIGHTS = "tool_weights"
+    CAMPAIGNS = "campaigns"
 
 
 _client: AsyncMongoClient | None = None
@@ -74,6 +75,7 @@ async def ensure_indexes(db: AsyncDatabase | None = None) -> None:
     await db[Collections.PROVENANCE_EDGES].create_index(
         [("source_post", ASCENDING), ("target_post", ASCENDING)], unique=True
     )
+    await db[Collections.PROVENANCE_EDGES].create_index([("target_post", ASCENDING)])
     await db[Collections.MEDIA_FINGERPRINTS].create_index([("post_id", ASCENDING)], unique=True)
     await db[Collections.MEDIA_FINGERPRINTS].create_index(
         [("sha256", ASCENDING), ("ingested_at", ASCENDING)]
@@ -84,6 +86,8 @@ async def ensure_indexes(db: AsyncDatabase | None = None) -> None:
     await db[Collections.TOOL_WEIGHTS].create_index(
         [("tool", ASCENDING), ("version", ASCENDING)], unique=True
     )
+    await db[Collections.CAMPAIGNS].create_index([("anchor_post_id", ASCENDING)], unique=True)
+    await db[Collections.CAMPAIGNS].create_index([("post_ids", ASCENDING)])
 
 
 DEFAULT_INITIAL_TOOL_WEIGHTS: dict[str, float] = {

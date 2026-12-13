@@ -19,6 +19,7 @@ FORBIDDEN = (
     "manifest.csv",
     "is_fake",
     "fake_type",
+    "campaign_id",
 )
 FORBIDDEN_TOP_MODULES = frozenset({"eval", "simulator", "scripts"})
 
@@ -26,6 +27,7 @@ FORBIDDEN_TOP_MODULES = frozenset({"eval", "simulator", "scripts"})
 def test_app_never_references_ground_truth():
     py_files = list(APP_DIR.rglob("*.py"))
     assert (APP_DIR / "verdict.py") in py_files
+    assert (APP_DIR / "campaign.py") in py_files
 
     offenders = [
         f"{path.relative_to(APP_DIR)}: {token}"

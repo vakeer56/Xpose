@@ -9,7 +9,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -108,6 +108,28 @@ class Evidence(_Doc):
     note: str = ""
 
 
+class VariantCheck(_Doc):
+    """Classifier outcome on a single in-memory perturbed media variant."""
+
+    variant: str
+    classifier_score: float = Field(ge=0.0, le=1.0)
+    resulting_label: VerdictLabel
+    flipped: bool = False
+
+
+class SelfCheckInfo(_Doc):
+    """Adversarial self-check details embedded in ``Verdict`` and ``VerdictContract``."""
+
+    ran_perturbation_test: bool = False
+    skipped_reason: str | None = None
+    baseline_label: VerdictLabel | None = None
+    baseline_classifier_score: float | None = Field(default=None, ge=0.0, le=1.0)
+    variants: list[VariantCheck] = Field(default_factory=list)
+    flipped_variants: list[str] = Field(default_factory=list)
+    confidence_penalty: float = Field(default=0.0, ge=0.0, le=1.0)
+    notes: list[str] = Field(default_factory=list)
+
+
 class Verdict(_Doc):
     """``verdicts`` collection (post_id is unique)."""
 
@@ -119,6 +141,8 @@ class Verdict(_Doc):
     summary: str
     evidence: list[Evidence] = Field(default_factory=list)
     abstained: bool = False
+    fragile: bool = False
+    self_check: SelfCheckInfo = Field(default_factory=SelfCheckInfo)
     counterfactual: str = ""
     human_review_state: HumanReviewState = HumanReviewState.PENDING
     decided_at: datetime = Field(default_factory=utcnow)
@@ -132,6 +156,8 @@ class Verdict(_Doc):
             summary=self.summary,
             evidence=self.evidence,
             abstained=self.abstained,
+            fragile=self.fragile,
+            self_check=self.self_check,
             counterfactual=self.counterfactual,
         )
 
@@ -167,6 +193,24 @@ class ToolWeight(_Doc):
     reason: str = ""
 
 
+class CampaignAlert(_Doc):
+    """``campaigns`` collection: one alert per coordinated cluster, anchored to earliest post."""
+
+    cluster_id: str = Field(default_factory=new_id)
+    anchor_post_id: str
+    post_ids: list[str] = Field(default_factory=list)
+    author_handles: list[str] = Field(default_factory=list)
+    platform_types: list[PlatformType] = Field(default_factory=list)
+    young_account_count: int = Field(default=0, ge=0)
+    median_gap_s: float | None = Field(default=None, ge=0.0)
+    verdict_labels: dict[str, VerdictLabel] = Field(default_factory=dict)
+    severity: Literal["low", "medium", "high"] = "medium"
+    coordination_reason: str = ""
+    first_seen: datetime = Field(default_factory=utcnow)
+    last_seen: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
 # ---------------------------------------------------------------- contracts
 class ToolResult(_Doc):
     """Common return type for every forensic tool: ``run(post) -> ToolResult``."""
@@ -187,6 +231,8 @@ class VerdictContract(_Doc):
     summary: str
     evidence: list[Evidence] = Field(default_factory=list)
     abstained: bool = False
+    fragile: bool = False
+    self_check: SelfCheckInfo = Field(default_factory=SelfCheckInfo)
     counterfactual: str = ""
 
 

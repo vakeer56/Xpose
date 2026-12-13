@@ -673,7 +673,8 @@ def test_stale_claim_from_crashed_worker_is_recovered_after_timeout(tmp_path):
     assert recovered[0].cap_dropped_tools == ["claim_check"]
 
     logs = sorted(db[Collections.AGENT_LOGS].docs, key=lambda d: d["step_sequence"])
-    assert [row["step_sequence"] for row in logs] == [1, 2, 3, 4, 5]
+    assert [row["step_sequence"] for row in logs] == [1, 2, 3, 4, 5, 6]
+    assert logs[-2]["tool_name"] == "self_check"
     assert logs[-1]["tool_name"] == "verdict"
     assert logs[0]["tool_input"]["claim_state"] == "completed"
     assert logs[0]["tool_input"]["recovered_stale_claim"] is True

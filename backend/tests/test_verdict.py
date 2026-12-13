@@ -226,6 +226,8 @@ def test_all_five_verdict_labels_and_explicit_confidence_definition():
         "summary",
         "evidence",
         "abstained",
+        "fragile",
+        "self_check",
         "counterfactual",
     }
 
