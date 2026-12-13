@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { compareQueueItems, getSeverityRank } from "./labels";
 import {
+  DEFAULT_TOOL_WEIGHTS,
   EMPTY_DASHBOARD_STATE,
   upsertCampaignInState,
   upsertLogInState,
@@ -19,13 +20,25 @@ import type {
   PublicPost,
   PublicProvenanceEdge,
   PublicVerdict,
+  ReviewAction,
+  ReviewResponse,
+  ToolWeightsSnapshotResponse,
+  VerdictLabel,
 } from "./types";
+
+export interface ReviewSubmitInput {
+  verdictId: string;
+  action: ReviewAction;
+  newLabel?: VerdictLabel;
+  note?: string;
+}
 
 export interface DashboardFixtureOverride {
   data?: Partial<DashboardDataState>;
   connectionState?: ConnectionState;
   lastSyncedAt?: string | null;
   onRetry?: () => void;
+  onSubmitReview?: (input: ReviewSubmitInput) => Promise<ReviewResponse> | ReviewResponse;
 }
 
 export interface LiveDashboardHandle {
@@ -34,6 +47,7 @@ export interface LiveDashboardHandle {
   lastSyncedAt: string | null;
   llmProvider: string;
   retryNow: () => void;
+  submitReview: (input: ReviewSubmitInput) => Promise<ReviewResponse>;
 }
 
 const API_BASE = (import.meta.env.VITE_API_BASE as string | undefined) ?? "";
@@ -54,6 +68,7 @@ function buildInitialData(partial?: Partial<DashboardDataState>): DashboardDataS
     queue,
     campaigns,
     provenance: partial.provenance ?? EMPTY_DASHBOARD_STATE.provenance,
+    toolWeights: partial.toolWeights ?? DEFAULT_TOOL_WEIGHTS,
   };
 }
 
@@ -188,6 +203,13 @@ export function useLiveDashboard(fixture?: DashboardFixtureOverride): LiveDashbo
       setLastSyncedAt(new Date().toISOString());
     });
 
+    es.addEventListener("tool_weights", (ev: MessageEvent<string>) => {
+      if (!mountedRef.current) return;
+      const tw = JSON.parse(ev.data) as ToolWeightsSnapshotResponse;
+      setData((prev) => ({ ...prev, toolWeights: tw }));
+      setLastSyncedAt(new Date().toISOString());
+    });
+
     es.onerror = () => {
       if (!mountedRef.current) return;
       closeEventSource();
@@ -222,13 +244,14 @@ export function useLiveDashboard(fixture?: DashboardFixtureOverride): LiveDashbo
       // snapshot-compatible ID merging guarantees zero missed updates and zero duplicates.
       openStream();
 
-      const [stats, posts, logs, queue, campaigns, provenance] = await Promise.all([
+      const [stats, posts, logs, queue, campaigns, provenance, toolWeights] = await Promise.all([
         fetchJson<DashboardStats>("/api/stats", controller.signal),
         fetchJson<PublicPost[]>("/api/posts?limit=80", controller.signal),
         fetchJson<PublicAgentLog[]>("/api/logs?limit=120", controller.signal),
         fetchJson<PublicVerdict[]>("/api/queue?limit=100", controller.signal),
         fetchJson<PublicCampaign[]>("/api/campaigns?limit=50", controller.signal),
         fetchJson<ProvenanceGraphResponse>("/api/provenance?limit=150", controller.signal),
+        fetchJson<ToolWeightsSnapshotResponse>("/api/tool-weights", controller.signal),
       ]);
       if (!mountedRef.current) return;
 
@@ -246,6 +269,7 @@ export function useLiveDashboard(fixture?: DashboardFixtureOverride): LiveDashbo
         queue: sortedQueue,
         campaigns: sortedCampaigns,
         provenance,
+        toolWeights,
       });
       attemptRef.current = 0;
       setLastSyncedAt(new Date().toISOString());
@@ -283,11 +307,56 @@ export function useLiveDashboard(fixture?: DashboardFixtureOverride): LiveDashbo
     void syncAndConnect();
   }, [fixture, syncAndConnect]);
 
+  const submitReview = useCallback(
+    async (input: ReviewSubmitInput): Promise<ReviewResponse> => {
+      let result: ReviewResponse;
+      if (fixture?.onSubmitReview) {
+        result = await fixture.onSubmitReview(input);
+      } else {
+        const response = await fetch(`${API_BASE}/api/verdicts/${input.verdictId}/review`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+          },
+          body: JSON.stringify({
+            action: input.action,
+            new_label: input.action === "override" ? input.newLabel : null,
+            note: input.note ?? "",
+          }),
+        });
+        if (!response.ok) {
+          let detail = `HTTP ${response.status}`;
+          try {
+            const errBody = (await response.json()) as { detail?: string };
+            if (errBody.detail) detail = errBody.detail;
+          } catch {
+            // ignore non-JSON error body
+          }
+          throw new Error(detail);
+        }
+        result = (await response.json()) as ReviewResponse;
+      }
+
+      setData((prev) => {
+        const nextWithVerdict = upsertVerdictInState(prev, result.verdict);
+        return {
+          ...nextWithVerdict,
+          toolWeights: result.tool_weights,
+        };
+      });
+      setLastSyncedAt(new Date().toISOString());
+      return result;
+    },
+    [fixture],
+  );
+
   return {
     data,
     connectionState,
     lastSyncedAt,
     llmProvider,
     retryNow,
+    submitReview,
   };
 }

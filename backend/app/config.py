@@ -111,6 +111,14 @@ class Settings(BaseSettings):
     verdict_abstain_high: float = Field(default=0.58, ge=0.5, le=1.0)
     verdict_min_effective_weight: float = Field(default=0.35, ge=0.0)
     verdict_cap_drop_penalty: float = Field(default=0.82, gt=0.0, le=1.0)
+    # Phase 8 prep: pin a specific tool_weights version for evaluation runs (None = latest)
+    tool_weights_version: int | None = Field(default=None, ge=1)
+
+    # Reviewer-in-the-loop weight updates (Phase 7)
+    review_weight_step: float = Field(default=0.10, gt=0.0, le=0.5)
+    review_weight_min: float = Field(default=0.25, gt=0.0, le=1.0)
+    review_weight_max: float = Field(default=2.0, ge=1.0, le=5.0)
+    review_neutral_band: float = Field(default=0.08, ge=0.0, lt=0.4)
 
     # Adversarial self-check & perturbation robustness test (Phase 5 Part B)
     self_check_enabled: bool = True

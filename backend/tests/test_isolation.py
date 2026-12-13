@@ -29,6 +29,7 @@ def test_app_never_references_ground_truth():
     assert (APP_DIR / "verdict.py") in py_files
     assert (APP_DIR / "campaign.py") in py_files
     assert (APP_DIR / "api.py") in py_files
+    assert (APP_DIR / "reviews.py") in py_files
 
     offenders = [
         f"{path.relative_to(APP_DIR)}: {token}"

@@ -20,7 +20,10 @@ disinformation, and returns an evidence-backed verdict: **detect → verify → 
 - **Phase 6 (Read-only API, SSE Live Stream & React Dashboard):**
   - Sanitized REST API (`backend/app/api.py`: `/api/stats`, `/api/posts`, `/api/posts/{post_id}`, `/api/media/{post_id}`, `/api/logs`, `/api/queue`, `/api/verdicts/{post_id}`, `/api/campaigns`, `/api/provenance`) with strict CORS (`CORS_ORIGINS`, rejecting `"*"`), zero filesystem path leaks, `__claim__` suppression, and `data/feed/` path-traversal protection.
   - Incremental MongoDB-backed SSE stream (`/api/stream`) emitting snapshot-compatible `post`, `agent_log`, `verdict`, `campaign`, `provenance_edge`, and `heartbeat` events.
-  - React + Vite + TypeScript dashboard (`frontend/`) with live Incoming Feed, Live Agent Log, Ranked Reviewer Queue (read-only), Proof Card drawer (summary, evidence, confidence %, counterfactual, fragile flag & self-check table), Campaign Alerts, SVG Provenance Graph colored strictly by agent verdicts, empty states, and automatic offline reconnect with exponential backoff.
+  - React + Vite + TypeScript dashboard (`frontend/`) with live Incoming Feed, Live Agent Log, Ranked Reviewer Queue, Proof Card drawer (summary, evidence, confidence %, counterfactual, fragile flag & self-check table), Campaign Alerts, SVG Provenance Graph colored strictly by agent verdicts, empty states, and automatic offline reconnect with exponential backoff.
+- **Phase 7 (Reviewer in the Loop & Versioned Tool Weights):**
+  - Crash-safe, idempotent confirm/override workflow (`backend/app/reviews.py`, `POST /api/verdicts/{verdict_id}/review`, `GET /api/tool-weights`) storing `Review` rows (with `original_label` & `original_confidence`), updating `human_review_state` (`CONFIRMED` / `OVERRIDDEN`), recomputing `priority_score` (so overridden-to-`AUTHENTIC` drops down the queue), and guarding reviewed verdicts from automated reprocessing or campaign updates.
+  - Directional overrides append a synchronized new `version` across all four tools in `tool_weights` (never editing old rows, skipping `UNCERTAIN` overrides), used automatically by later verdicts (with `TOOL_WEIGHTS_VERSION` pinning ready for evaluation) and displayed with before/after diffs in the Proof Card and `Weights` dashboard tab.
 
 > **Disclaimer on `CLASSIFIER_PROVIDER=mock`:** The default mock visual classifier (`MockClassifierBackend`) is a lightweight pixel-statistics stub that **only keeps the pipeline runnable offline without API keys or model weight downloads—it is not a real deepfake or AI-image detector.** Set `CLASSIFIER_PROVIDER=huggingface` (with a real pretrained vision detector model) or inject a real `ClassifierBackend` for actual visual detection.
 
@@ -40,7 +43,8 @@ Let $P(\text{non-authentic}) = \sigma(a \cdot z + b) \in [0, 1]$ be the Platt-ca
 backend/
   app/
     main.py          FastAPI app (/health + API router + CORS + watcher/orchestrator lifespan)
-    api.py           read-only sanitized REST API & incremental SSE /api/stream
+    api.py           sanitized REST API, review & tool-weights endpoints, incremental SSE /api/stream
+    reviews.py       crash-safe confirm/override state machine & synchronized tool_weights versioning
     config.py        agent settings, CORS origins, SSE cadence & harm-potential keyword lists
     db.py            async MongoDB client, collections, unique indexes, tool_weights seeder
     models.py        pydantic schemas + ToolResult / VerdictContract (incl. fragile & self_check)

@@ -169,6 +169,8 @@ class Review(_Doc):
     verdict_id: str
     action: ReviewAction
     new_label: VerdictLabel | None = None
+    original_label: VerdictLabel | None = None
+    original_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
     note: str = ""
     timestamp: datetime = Field(default_factory=utcnow)
 

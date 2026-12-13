@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   LABEL_DISPLAY_NAMES,
   LABEL_PLAIN_MEANINGS,
@@ -7,7 +7,22 @@ import {
   getVerdictTheme,
   shortId,
 } from "../labels";
-import type { PublicAgentLog, PublicPost, PublicVerdict } from "../types";
+import type {
+  PublicAgentLog,
+  PublicPost,
+  PublicVerdict,
+  ReviewResponse,
+  VerdictLabel,
+} from "../types";
+import type { ReviewSubmitInput } from "../useLiveDashboard";
+
+const ALL_VERDICT_LABELS: VerdictLabel[] = [
+  "AUTHENTIC",
+  "MANIPULATED",
+  "AI_GENERATED",
+  "MISLEADING_CONTEXT",
+  "UNCERTAIN",
+];
 
 interface ProofCardProps {
   verdict: PublicVerdict | null;
@@ -15,10 +30,41 @@ interface ProofCardProps {
   logs: PublicAgentLog[];
   isOpen: boolean;
   onClose: () => void;
+  onSubmitReview: (input: ReviewSubmitInput) => Promise<ReviewResponse>;
 }
 
-export function ProofCard({ verdict, post, logs, isOpen, onClose }: ProofCardProps) {
+export function ProofCard({
+  verdict,
+  post,
+  logs,
+  isOpen,
+  onClose,
+  onSubmitReview,
+}: ProofCardProps) {
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const [note, setNote] = useState("");
+  const [overrideLabel, setOverrideLabel] = useState<VerdictLabel>("AUTHENTIC");
+  const [submitting, setSubmitting] = useState(false);
+  const [reviewError, setReviewError] = useState<string | null>(null);
+  const [lastOutcome, setLastOutcome] = useState<ReviewResponse | null>(null);
+
+  const overrideOptions = useMemo(() => {
+    if (!verdict) return ALL_VERDICT_LABELS;
+    return ALL_VERDICT_LABELS.filter((lbl) => lbl !== verdict.label);
+  }, [verdict]);
+
+  useEffect(() => {
+    if (overrideOptions.length > 0 && !overrideOptions.includes(overrideLabel)) {
+      setOverrideLabel(overrideOptions[0]);
+    }
+  }, [overrideOptions, overrideLabel]);
+
+  useEffect(() => {
+    setNote("");
+    setReviewError(null);
+    setLastOutcome(null);
+    setSubmitting(false);
+  }, [verdict?.verdict_id]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -46,6 +92,43 @@ export function ProofCard({ verdict, post, logs, isOpen, onClose }: ProofCardPro
   const confidenceText = verdict
     ? formatConfidenceDisplay(verdict.label, verdict.confidence, verdict.abstained)
     : "Pending";
+
+  const handleConfirm = async () => {
+    if (!verdict || submitting) return;
+    setSubmitting(true);
+    setReviewError(null);
+    try {
+      const res = await onSubmitReview({
+        verdictId: verdict.verdict_id,
+        action: "confirm",
+        note,
+      });
+      setLastOutcome(res);
+    } catch (err) {
+      setReviewError((err as Error).message || "Failed to confirm verdict");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleOverride = async () => {
+    if (!verdict || submitting) return;
+    setSubmitting(true);
+    setReviewError(null);
+    try {
+      const res = await onSubmitReview({
+        verdictId: verdict.verdict_id,
+        action: "override",
+        newLabel: overrideLabel,
+        note,
+      });
+      setLastOutcome(res);
+    } catch (err) {
+      setReviewError((err as Error).message || "Failed to override verdict");
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   return (
     <div className="drawer-backdrop" onClick={onClose}>
@@ -144,8 +227,12 @@ export function ProofCard({ verdict, post, logs, isOpen, onClose }: ProofCardPro
                     </span>
                   </div>
                   <div className="metric-box">
-                    <span className="meta-label">Review State (Read-Only)</span>
-                    <span className="review-pill">{verdict.human_review_state}</span>
+                    <span className="meta-label">Review State</span>
+                    <span
+                      className={`review-pill review-${verdict.human_review_state.toLowerCase()}`}
+                    >
+                      {verdict.human_review_state}
+                    </span>
                   </div>
                 </div>
 
@@ -166,6 +253,128 @@ export function ProofCard({ verdict, post, logs, isOpen, onClose }: ProofCardPro
                 <p className="counterfactual-box">
                   {verdict.counterfactual || "No counterfactual recorded."}
                 </p>
+              </section>
+
+              <section className="proof-section review-action-section" aria-label="Reviewer decision">
+                <h3 className="section-heading">Reviewer Decision</h3>
+                {verdict.human_review_state === "PENDING" ? (
+                  <div className="review-controls">
+                    <label className="review-note-label" htmlFor="reviewer-note-input">
+                      Optional note
+                    </label>
+                    <input
+                      id="reviewer-note-input"
+                      type="text"
+                      className="review-note-input"
+                      placeholder="Why are you confirming or overriding this verdict?"
+                      value={note}
+                      onChange={(e) => setNote(e.target.value)}
+                      disabled={submitting}
+                    />
+                    <div className="review-btn-row">
+                      <button
+                        type="button"
+                        className="btn-confirm"
+                        onClick={handleConfirm}
+                        disabled={submitting}
+                      >
+                        {submitting ? "Saving…" : "Confirm Verdict"}
+                      </button>
+
+                      <div className="override-group">
+                        <label htmlFor="override-label-select" className="sr-only">
+                          Override label
+                        </label>
+                        <select
+                          id="override-label-select"
+                          className="override-select"
+                          value={overrideLabel}
+                          onChange={(e) => setOverrideLabel(e.target.value as VerdictLabel)}
+                          disabled={submitting}
+                        >
+                          {overrideOptions.map((lbl) => (
+                            <option key={lbl} value={lbl}>
+                              {LABEL_DISPLAY_NAMES[lbl]}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          className="btn-override"
+                          onClick={handleOverride}
+                          disabled={submitting}
+                        >
+                          {submitting ? "Saving…" : "Override"}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="reviewed-banner" role="status">
+                    <strong>Reviewed ({verdict.human_review_state})</strong>
+                    {lastOutcome?.review.original_label &&
+                      lastOutcome.review.action === "override" && (
+                        <span>
+                          {" "}
+                          · Agent originally predicted{" "}
+                          {LABEL_DISPLAY_NAMES[lastOutcome.review.original_label]}
+                        </span>
+                      )}
+                    {lastOutcome?.review.note && (
+                      <p className="reviewed-note">Note: {lastOutcome.review.note}</p>
+                    )}
+                  </div>
+                )}
+
+                {reviewError && (
+                  <p className="review-error" role="alert">
+                    {reviewError}
+                  </p>
+                )}
+
+                {lastOutcome && lastOutcome.weights_updated && (
+                  <div className="weights-diff-box">
+                    <p className="weights-diff-title">
+                      Tool weights updated: v{lastOutcome.version_before} → v
+                      {lastOutcome.version_after}
+                    </p>
+                    <table className="variant-table">
+                      <thead>
+                        <tr>
+                          <th>Tool</th>
+                          <th>Before</th>
+                          <th>After</th>
+                          <th>Outcome</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {lastOutcome.weight_changes.map((wc) => (
+                          <tr key={wc.tool}>
+                            <td>
+                              <code>{wc.tool}</code>
+                            </td>
+                            <td>{wc.before.toFixed(2)}</td>
+                            <td>{wc.after.toFixed(2)}</td>
+                            <td>
+                              <span
+                                className={
+                                  wc.delta > 0
+                                    ? "delta-pos"
+                                    : wc.delta < 0
+                                      ? "delta-neg"
+                                      : "muted-meta"
+                                }
+                              >
+                                {wc.outcome} (
+                                {wc.delta >= 0 ? `+${wc.delta.toFixed(2)}` : wc.delta.toFixed(2)})
+                              </span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </section>
 
               <section className="proof-section">

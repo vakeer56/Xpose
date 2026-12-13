@@ -71,7 +71,7 @@ async def ensure_indexes(db: AsyncDatabase | None = None) -> None:
     )
     await db[Collections.VERDICTS].create_index([("post_id", ASCENDING)], unique=True)
     await db[Collections.VERDICTS].create_index([("verdict_id", ASCENDING)], unique=True)
-    await db[Collections.REVIEWS].create_index([("verdict_id", ASCENDING)])
+    await db[Collections.REVIEWS].create_index([("verdict_id", ASCENDING)], unique=True)
     await db[Collections.PROVENANCE_EDGES].create_index(
         [("source_post", ASCENDING), ("target_post", ASCENDING)], unique=True
     )

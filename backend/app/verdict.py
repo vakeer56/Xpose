@@ -45,6 +45,7 @@ from app.llm import LLMProvider, Message, get_llm
 from app.models import (
     AgentLog,
     Evidence,
+    HumanReviewState,
     MediaType,
     PipelineStatus,
     PlatformType,
@@ -180,14 +181,22 @@ def default_active_tool_weights() -> ActiveToolWeights:
     )
 
 
-async def load_active_tool_weights(db: AsyncDatabase | None = None) -> ActiveToolWeights:
-    """Load the highest-version weight per tool from ``tool_weights`` (with v1 defaults)."""
+async def load_active_tool_weights(
+    db: AsyncDatabase | None = None,
+    *,
+    version: int | None = None,
+    settings: Settings | None = None,
+) -> ActiveToolWeights:
+    """Load the active (or pinned) weight snapshot per tool from ``tool_weights``."""
     weights = dict(DEFAULT_INITIAL_TOOL_WEIGHTS)
     versions = {k: 1 for k in DEFAULT_INITIAL_TOOL_WEIGHTS}
     if db is None:
         return ActiveToolWeights(weights=weights, versions=versions)
 
-    docs = await db[Collections.TOOL_WEIGHTS].find({}, {"_id": 0}).to_list(length=None)
+    pinned_version = version if version is not None else (settings.tool_weights_version if settings else None)
+    query: dict[str, Any] = {"version": pinned_version} if pinned_version is not None else {}
+
+    docs = await db[Collections.TOOL_WEIGHTS].find(query, {"_id": 0}).to_list(length=None)
     best_by_tool: dict[str, tuple[int, float]] = {}
     for d in docs:
         tool_name = str(d.get("tool") or "")
@@ -1124,6 +1133,13 @@ def decide_verdict(
 
 # ---------------------------------------------------------------- idempotent persistence
 async def _upsert_verdict_doc(target_db: AsyncDatabase, verdict: Verdict) -> Verdict:
+    existing_doc = await target_db[Collections.VERDICTS].find_one(
+        {"post_id": verdict.post_id}, {"_id": 0}
+    )
+    if existing_doc is not None and existing_doc.get("human_review_state") != HumanReviewState.PENDING.value:
+        # Never overwrite a CONFIRMED or OVERRIDDEN verdict during automated reprocessing
+        return Verdict.model_validate(existing_doc)
+
     raw_doc = verdict.model_dump(mode="json")
     verdict_id_default = raw_doc.pop("verdict_id")
     review_state_default = raw_doc.pop("human_review_state")
@@ -1163,7 +1179,7 @@ async def decide_and_save(
 
     s = settings or get_settings()
     target_db = db if db is not None else appdb.get_db(s)
-    tw = await load_active_tool_weights(target_db)
+    tw = await load_active_tool_weights(target_db, settings=s)
     cal = calibration or load_calibration(s.calibration_path)
     provider = llm if llm is not None else get_llm(s)
 

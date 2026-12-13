@@ -23,7 +23,7 @@ export function QueuePanel({ queue, selectedPostId, onSelectVerdict }: QueuePane
             Ranked Reviewer Queue
           </h2>
           <p className="panel-subtitle">
-            Non-authentic verdicts first, ordered by priority score (read-only)
+            Non-authentic verdicts first, ordered by priority score
           </p>
         </div>
         <span className="count-chip">{queue.length}</span>
@@ -70,7 +70,10 @@ export function QueuePanel({ queue, selectedPostId, onSelectVerdict }: QueuePane
                         )}
                       </div>
                       <div className="meta-row">
-                        <span className="review-pill" title="Human review state (read-only)">
+                        <span
+                          className={`review-pill review-${item.human_review_state.toLowerCase()}`}
+                          title="Human review state"
+                        >
                           {item.human_review_state}
                         </span>
                         <span className="priority-pill" title="Priority score">

@@ -1,7 +1,7 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { App } from "../App";
-import type { DashboardDataState, PublicPost, PublicVerdict } from "../types";
+import type { DashboardDataState, PublicPost, PublicVerdict, ReviewResponse } from "../types";
 
 const SAMPLE_POST_AI: PublicPost = {
   post_id: "post_ai_001",
@@ -146,8 +146,55 @@ describe("Xpose Dashboard smoke tests", () => {
     expect(screen.getByText("Start the simulator to see the feed")).toBeInTheDocument();
   });
 
-  it("renders ranked queue with plain-language meanings, percentage confidence, UNCERTAIN copy, and read-only Proof Card", () => {
-    render(<App fixture={{ data: FIXTURE_DATA, connectionState: "live" }} />);
+  it("renders ranked queue, opens Proof Card, and supports Confirm & Override with before/after weights", async () => {
+    const onSubmitReview = vi.fn(async (): Promise<ReviewResponse> => ({
+      review: {
+        review_id: "rev_001",
+        verdict_id: "verd_ai_001",
+        action: "override",
+        new_label: "AUTHENTIC",
+        original_label: "AI_GENERATED",
+        original_confidence: 0.89,
+        note: "Confirmed camera original",
+        timestamp: "2026-12-13T08:05:00.000Z",
+      },
+      verdict: {
+        ...SAMPLE_VERDICT_AI,
+        label: "AUTHENTIC",
+        priority_score: 0.14,
+        human_review_state: "OVERRIDDEN",
+      },
+      idempotent_replay: false,
+      version_before: 1,
+      version_after: 2,
+      weights_updated: true,
+      weight_changes: [
+        { tool: "metadata", before: 1.0, after: 1.06, delta: 0.06, outcome: "right" },
+        { tool: "provenance", before: 1.0, after: 1.0, delta: 0.0, outcome: "neutral" },
+        { tool: "classifier", before: 1.0, after: 0.93, delta: -0.07, outcome: "wrong" },
+        { tool: "claim_check", before: 1.0, after: 1.0, delta: 0.0, outcome: "not_run" },
+      ],
+      tool_weights: {
+        active_version: 2,
+        weights: { metadata: 1.06, provenance: 1.0, classifier: 0.93, claim_check: 1.0 },
+        history: [
+          {
+            version: 2,
+            weights: { metadata: 1.06, provenance: 1.0, classifier: 0.93, claim_check: 1.0 },
+            reason: "review:rev_001:override:AI_GENERATED->AUTHENTIC",
+            created_at: "2026-12-13T08:05:00.000Z",
+          },
+          {
+            version: 1,
+            weights: { metadata: 1.0, provenance: 1.0, classifier: 1.0, claim_check: 1.0 },
+            reason: "initial_default_v1",
+            created_at: "2026-12-13T08:00:00.000Z",
+          },
+        ],
+      },
+    }));
+
+    render(<App fixture={{ data: FIXTURE_DATA, connectionState: "live", onSubmitReview }} />);
 
     const queueRegion = screen.getByRole("region", { name: "Ranked Reviewer Queue" });
     const queueButtons = within(queueRegion).getAllByRole("button");
@@ -162,10 +209,6 @@ describe("Xpose Dashboard smoke tests", () => {
     expect(queueButtons[1]).toHaveTextContent("Uncertain");
     expect(queueButtons[1]).toHaveTextContent("The agent chose not to guess");
 
-    // Phase 7 confirm/override controls must NOT exist
-    expect(screen.queryByRole("button", { name: /confirm/i })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /override/i })).not.toBeInTheDocument();
-
     // Open Proof Card on flagged item
     fireEvent.click(queueButtons[0]);
     const dialog = screen.getByRole("dialog");
@@ -178,6 +221,29 @@ describe("Xpose Dashboard smoke tests", () => {
     ).toBeInTheDocument();
     expect(within(dialog).getByText("jpeg_q65")).toBeInTheDocument();
     expect(within(dialog).getByText("FLIPPED")).toBeInTheDocument();
+
+    // Reviewer note + Override to AUTHENTIC
+    fireEvent.change(within(dialog).getByLabelText("Optional note"), {
+      target: { value: "Confirmed camera original" },
+    });
+    fireEvent.change(within(dialog).getByLabelText("Override label"), {
+      target: { value: "AUTHENTIC" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Override" }));
+
+    await waitFor(() => {
+      expect(within(dialog).getByText("Reviewed (OVERRIDDEN)")).toBeInTheDocument();
+    });
+    expect(onSubmitReview).toHaveBeenCalledTimes(1);
+    expect(within(dialog).getByText(/Tool weights updated: v1 → v2/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Weights v2" })).toBeInTheDocument();
+
+    // Open Tool Weights tab to inspect before -> after comparison
+    fireEvent.click(dialog.parentElement!);
+    fireEvent.click(screen.getByRole("button", { name: "Weights v2" }));
+    expect(screen.getByText(/Comparing v1 → v2/i)).toBeInTheDocument();
+    expect(screen.getAllByText("1.06").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("0.93").length).toBeGreaterThanOrEqual(1);
   });
 
   it("displays offline reconnect banner while preserving rendered queue data", () => {

@@ -1053,3 +1053,153 @@ body,
 .node-id {
   font-size: 10px;
 }
+
+/* Phase 7: Reviewer Actions & Tool Weights */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  border: 0;
+}
+
+.review-confirmed {
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(16, 185, 129, 0.45);
+  color: #6ee7b7;
+}
+
+.review-overridden {
+  background: rgba(56, 189, 248, 0.16);
+  border-color: rgba(56, 189, 248, 0.45);
+  color: #7dd3fc;
+}
+
+.review-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.review-note-label {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.review-note-input,
+.override-select {
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  color: var(--text-primary);
+  padding: 7px 10px;
+  font-size: 12.5px;
+}
+
+.review-btn-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.override-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.btn-confirm,
+.btn-override {
+  border: none;
+  border-radius: 6px;
+  padding: 7px 12px;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.btn-confirm {
+  background: #059669;
+  color: #fff;
+}
+
+.btn-confirm:hover:not(:disabled) {
+  background: #047857;
+}
+
+.btn-override {
+  background: #0284c7;
+  color: #fff;
+}
+
+.btn-override:hover:not(:disabled) {
+  background: #0369a1;
+}
+
+.btn-confirm:disabled,
+.btn-override:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.reviewed-banner {
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  font-size: 12.5px;
+}
+
+.reviewed-note {
+  margin: 4px 0 0;
+  color: var(--text-secondary);
+}
+
+.review-error {
+  margin: 8px 0 0;
+  color: #fda4af;
+  font-size: 12.5px;
+}
+
+.weights-diff-box,
+.weights-summary-card {
+  margin-top: 10px;
+  padding: 10px 12px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.weights-diff-title {
+  margin: 0 0 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #7dd3fc;
+}
+
+.weights-summary-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 10px;
+}
+
+.weights-summary-head h3 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.delta-pos {
+  color: #6ee7b7;
+  font-weight: 600;
+}
+
+.delta-neg {
+  color: #fda4af;
+  font-weight: 600;
+}

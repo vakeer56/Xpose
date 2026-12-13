@@ -374,7 +374,7 @@ async def investigate_post(
     if confidence_estimator is not None:
         estimator: ConfidenceEstimator = confidence_estimator
     else:
-        tw = await verdict_engine.load_active_tool_weights(target_db)
+        tw = await verdict_engine.load_active_tool_weights(target_db, settings=s)
         estimator = CalibratedConfidenceEstimator(settings=s, tool_weights=tw)
 
     logs: list[AgentLog] = []

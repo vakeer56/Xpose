@@ -111,6 +111,7 @@ def test_all_app_modules_import():
     for name in [
         "app.main", "app.api", "app.config", "app.db", "app.models", "app.llm",
         "app.watcher", "app.triage", "app.orchestrator", "app.verdict", "app.campaign",
+        "app.reviews",
         "simulator.run", "simulator.manifest", "scripts.validate_manifest", "app.tools.metadata", "app.tools.provenance",
         "app.tools.classifier", "app.tools.claim_check",
         "eval.schemas", "eval.tune_triage", "eval.fit_calibration",

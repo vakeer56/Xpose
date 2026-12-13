@@ -10,8 +10,52 @@ export type VerdictLabel =
   | "UNCERTAIN";
 
 export type HumanReviewState = "PENDING" | "CONFIRMED" | "OVERRIDDEN";
+export type ReviewAction = "confirm" | "override";
 export type ProvenanceRelation = "duplicate" | "edited_copy";
 export type CampaignSeverity = "low" | "medium" | "high";
+
+export interface WeightChange {
+  tool: string;
+  before: number;
+  after: number;
+  delta: number;
+  outcome: string;
+}
+
+export interface ToolWeightSnapshot {
+  version: number;
+  weights: Record<string, number>;
+  reason: string;
+  created_at: string | null;
+}
+
+export interface ToolWeightsSnapshotResponse {
+  active_version: number;
+  weights: Record<string, number>;
+  history: ToolWeightSnapshot[];
+}
+
+export interface PublicReview {
+  review_id: string;
+  verdict_id: string;
+  action: ReviewAction;
+  new_label: VerdictLabel | null;
+  original_label: VerdictLabel | null;
+  original_confidence: number | null;
+  note: string;
+  timestamp: string;
+}
+
+export interface ReviewResponse {
+  review: PublicReview;
+  verdict: PublicVerdict;
+  idempotent_replay: boolean;
+  version_before: number;
+  version_after: number;
+  weights_updated: boolean;
+  weight_changes: WeightChange[];
+  tool_weights: ToolWeightsSnapshotResponse;
+}
 
 export interface VerdictSummary {
   label: VerdictLabel;
@@ -167,4 +211,5 @@ export interface DashboardDataState {
   queue: PublicVerdict[];
   campaigns: PublicCampaign[];
   provenance: ProvenanceGraphResponse;
+  toolWeights: ToolWeightsSnapshotResponse;
 }

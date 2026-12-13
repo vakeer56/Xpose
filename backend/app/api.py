@@ -30,6 +30,7 @@ from pymongo import ASCENDING, DESCENDING
 from pymongo.asynchronous.database import AsyncDatabase
 
 from app import db as appdb
+from app import reviews as reviews_service
 from app.config import REPO_ROOT, Settings, get_settings
 from app.db import Collections
 from app.models import (
@@ -43,6 +44,7 @@ from app.models import (
     Post,
     ProvenanceEdge,
     ProvenanceRelation,
+    ReviewAction,
     SelfCheckInfo,
     Verdict,
     VerdictLabel,
@@ -211,6 +213,40 @@ class DashboardStats(_PublicDTO):
     fragile_count: int = 0
     active_campaigns: int = 0
     verdict_counts: dict[str, int] = Field(default_factory=dict)
+
+
+class ReviewRequest(_PublicDTO):
+    action: ReviewAction
+    new_label: VerdictLabel | None = None
+    note: str = ""
+
+
+class PublicReview(_PublicDTO):
+    review_id: str
+    verdict_id: str
+    action: ReviewAction
+    new_label: VerdictLabel | None = None
+    original_label: VerdictLabel | None = None
+    original_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    note: str = ""
+    timestamp: datetime
+
+
+class ToolWeightsSnapshotResponse(_PublicDTO):
+    active_version: int = Field(ge=1)
+    weights: dict[str, float]
+    history: list[reviews_service.ToolWeightSnapshot] = Field(default_factory=list)
+
+
+class ReviewResponse(_PublicDTO):
+    review: PublicReview
+    verdict: PublicVerdict
+    idempotent_replay: bool = False
+    version_before: int = Field(ge=1)
+    version_after: int = Field(ge=1)
+    weights_updated: bool = False
+    weight_changes: list[reviews_service.WeightChange] = Field(default_factory=list)
+    tool_weights: ToolWeightsSnapshotResponse
 
 
 # ---------------------------------------------------------------- sanitization helpers
@@ -633,6 +669,65 @@ async def get_verdict(post_id: str) -> PublicVerdict:
     return to_public_verdict(verdict, post, settings=s)
 
 
+@router.get("/tool-weights", response_model=ToolWeightsSnapshotResponse)
+async def get_tool_weights() -> ToolWeightsSnapshotResponse:
+    s = get_settings()
+    target_db = appdb.get_db(s)
+    active_ver, active_w, history = await reviews_service.list_tool_weight_history(target_db)
+    return ToolWeightsSnapshotResponse(
+        active_version=active_ver,
+        weights=active_w,
+        history=history,
+    )
+
+
+@router.post("/verdicts/{verdict_id}/review", response_model=ReviewResponse)
+async def review_verdict(verdict_id: str, payload: ReviewRequest) -> ReviewResponse:
+    s = get_settings()
+    target_db = appdb.get_db(s)
+    try:
+        outcome = await reviews_service.submit_review(
+            verdict_id,
+            action=payload.action,
+            new_label=payload.new_label,
+            note=payload.note,
+            db=target_db,
+            settings=s,
+        )
+    except reviews_service.ReviewError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+    post_doc = await target_db[Collections.POSTS].find_one(
+        {"post_id": outcome.verdict.post_id}, {"_id": 0}
+    )
+    post = Post.model_validate(post_doc) if post_doc else None
+    active_ver, active_w, history = await reviews_service.list_tool_weight_history(target_db)
+
+    return ReviewResponse(
+        review=PublicReview(
+            review_id=outcome.review.review_id,
+            verdict_id=outcome.review.verdict_id,
+            action=outcome.review.action,
+            new_label=outcome.review.new_label,
+            original_label=outcome.review.original_label,
+            original_confidence=outcome.review.original_confidence,
+            note=_scrub_string(outcome.review.note, s),
+            timestamp=outcome.review.timestamp,
+        ),
+        verdict=to_public_verdict(outcome.verdict, post, settings=s),
+        idempotent_replay=outcome.idempotent_replay,
+        version_before=outcome.version_before,
+        version_after=outcome.version_after,
+        weights_updated=outcome.weights_updated,
+        weight_changes=outcome.weight_changes,
+        tool_weights=ToolWeightsSnapshotResponse(
+            active_version=active_ver,
+            weights=active_w,
+            history=history,
+        ),
+    )
+
+
 @router.get("/campaigns", response_model=list[PublicCampaign])
 async def list_campaigns(
     limit: int = Query(default=50, ge=1, le=200),
@@ -745,6 +840,7 @@ async def _collect_snapshot_batches(
     list[tuple[str, dict[str, Any]]],
     list[tuple[str, dict[str, Any]]],
     list[tuple[str, dict[str, Any]]],
+    list[tuple[str, dict[str, Any]]],
 ]:
     """Fetch bounded recent documents and convert them to snapshot-compatible sanitized dicts."""
     raw_posts = (
@@ -821,7 +917,15 @@ async def _collect_snapshot_batches(
         edge_key = f"{pub_e.source_post}->{pub_e.target_post}"
         edge_items.append((edge_key, pub_e.model_dump(mode="json")))
 
-    return post_items, log_items, verdict_items, campaign_items, edge_items
+    active_ver, active_w, history = await reviews_service.list_tool_weight_history(target_db)
+    tw_snapshot = ToolWeightsSnapshotResponse(
+        active_version=active_ver,
+        weights=active_w,
+        history=history,
+    ).model_dump(mode="json")
+    weight_items: list[tuple[str, dict[str, Any]]] = [("active", tw_snapshot)]
+
+    return post_items, log_items, verdict_items, campaign_items, edge_items, weight_items
 
 
 async def iter_sse_events(
@@ -841,6 +945,7 @@ async def iter_sse_events(
     seen_verdicts: dict[str, str] = {}
     seen_campaigns: dict[str, str] = {}
     seen_edges: dict[str, str] = {}
+    seen_weights: dict[str, str] = {}
 
     seq_id = 0
     polls = 0
@@ -850,12 +955,13 @@ async def iter_sse_events(
     # Baseline seed when replay=False so only mutations after connect are streamed
     if not replay:
         try:
-            p_b, l_b, v_b, c_b, e_b = await _collect_snapshot_batches(target_db, s)
+            p_b, l_b, v_b, c_b, e_b, w_b = await _collect_snapshot_batches(target_db, s)
             seen_posts.update({k: _payload_digest(v) for k, v in p_b})
             seen_logs.update({k: _payload_digest(v) for k, v in l_b})
             seen_verdicts.update({k: _payload_digest(v) for k, v in v_b})
             seen_campaigns.update({k: _payload_digest(v) for k, v in c_b})
             seen_edges.update({k: _payload_digest(v) for k, v in e_b})
+            seen_weights.update({k: _payload_digest(v) for k, v in w_b})
             seq_id += 1
             last_heartbeat = loop.time()
             yield _format_sse(
@@ -889,13 +995,14 @@ async def iter_sse_events(
         polls += 1
         emitted_in_cycle = 0
         try:
-            p_b, l_b, v_b, c_b, e_b = await _collect_snapshot_batches(target_db, s)
+            p_b, l_b, v_b, c_b, e_b, w_b = await _collect_snapshot_batches(target_db, s)
             streams: tuple[tuple[str, dict[str, str], list[tuple[str, dict[str, Any]]]], ...] = (
                 ("post", seen_posts, p_b),
                 ("agent_log", seen_logs, l_b),
                 ("verdict", seen_verdicts, v_b),
                 ("campaign", seen_campaigns, c_b),
                 ("provenance_edge", seen_edges, e_b),
+                ("tool_weights", seen_weights, w_b),
             )
             for event_name, seen_map, batch in streams:
                 for item_key, payload in batch:

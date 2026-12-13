@@ -98,14 +98,36 @@ def test_cors_rejects_wildcard_and_allows_only_configured_vite_origins(monkeypat
             assert blocked.status_code == 200
             assert "access-control-allow-origin" not in blocked.headers
 
-            preflight_post = await client.options(
-                "/api/queue",
+            preflight_post_localhost = await client.options(
+                "/api/verdicts/v1/review",
                 headers={
                     "Origin": "http://localhost:5173",
                     "Access-Control-Request-Method": "POST",
                 },
             )
-            assert preflight_post.status_code == 400
+            assert preflight_post_localhost.status_code == 200
+            assert (
+                preflight_post_localhost.headers.get("access-control-allow-origin")
+                == "http://localhost:5173"
+            )
+
+            preflight_post_evil = await client.options(
+                "/api/verdicts/v1/review",
+                headers={
+                    "Origin": "https://evil.example",
+                    "Access-Control-Request-Method": "POST",
+                },
+            )
+            assert preflight_post_evil.status_code == 400
+
+            preflight_delete = await client.options(
+                "/api/verdicts/v1/review",
+                headers={
+                    "Origin": "http://localhost:5173",
+                    "Access-Control-Request-Method": "DELETE",
+                },
+            )
+            assert preflight_delete.status_code == 400
 
     asyncio.run(_run())
 
@@ -492,10 +514,14 @@ def test_rest_endpoints_sanitization_media_guard_queue_ranking_and_read_only(
                 assert nodes_by_id["p_ai"]["verdict_label"] == "AI_GENERATED"
                 assert nodes_by_id["p_unjudged"]["verdict_label"] is None
 
-                # 7. Phase 6 is strictly read-only: no confirm/override endpoints exist
-                for mut_path in ("/api/reviews", "/api/verdicts/p_ai/review", "/api/queue/p_ai"):
+                # 7. Unrelated mutation paths remain 404/405; tool-weights GET works
+                for mut_path in ("/api/reviews", "/api/queue/p_ai"):
                     mut_resp = await client.post(mut_path, json={"action": "confirm"})
                     assert mut_resp.status_code in (404, 405)
+
+                tw_resp = await client.get("/api/tool-weights")
+                assert tw_resp.status_code == 200
+                assert tw_resp.json()["active_version"] == 1
 
             return "ok"
         finally:

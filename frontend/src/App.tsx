@@ -5,17 +5,18 @@ import { FeedPanel } from "./components/FeedPanel";
 import { ProofCard } from "./components/ProofCard";
 import { ProvenanceGraph } from "./components/ProvenanceGraph";
 import { QueuePanel } from "./components/QueuePanel";
+import { ToolWeightsPanel } from "./components/ToolWeightsPanel";
 import { formatTimeShort } from "./labels";
 import { useLiveDashboard, type DashboardFixtureOverride } from "./useLiveDashboard";
 
-type ActiveTab = "triage" | "campaigns" | "provenance";
+type ActiveTab = "triage" | "campaigns" | "provenance" | "weights";
 
 export interface AppProps {
   fixture?: DashboardFixtureOverride;
 }
 
 export function App({ fixture }: AppProps) {
-  const { data, connectionState, lastSyncedAt, llmProvider, retryNow } =
+  const { data, connectionState, lastSyncedAt, llmProvider, retryNow, submitReview } =
     useLiveDashboard(fixture);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>("triage");
@@ -75,6 +76,13 @@ export function App({ fixture }: AppProps) {
             onClick={() => setActiveTab("provenance")}
           >
             Provenance Graph ({data.provenance.edges.length})
+          </button>
+          <button
+            type="button"
+            className={`tab-btn ${activeTab === "weights" ? "is-active" : ""}`}
+            onClick={() => setActiveTab("weights")}
+          >
+            Weights v{data.toolWeights.active_version}
           </button>
         </nav>
 
@@ -147,6 +155,8 @@ export function App({ fixture }: AppProps) {
             onSelectPost={handleOpenPost}
           />
         )}
+
+        {activeTab === "weights" && <ToolWeightsPanel toolWeights={data.toolWeights} />}
       </main>
 
       <ProofCard
@@ -155,6 +165,7 @@ export function App({ fixture }: AppProps) {
         logs={data.logs}
         isOpen={selectedPostId !== null && (selectedVerdict !== null || selectedPost !== null)}
         onClose={() => setSelectedPostId(null)}
+        onSubmitReview={submitReview}
       />
     </div>
   );

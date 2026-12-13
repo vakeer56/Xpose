@@ -9,7 +9,31 @@ import type {
   PublicPost,
   PublicProvenanceEdge,
   PublicVerdict,
+  ToolWeightsSnapshotResponse,
 } from "./types";
+
+export const DEFAULT_TOOL_WEIGHTS: ToolWeightsSnapshotResponse = {
+  active_version: 1,
+  weights: {
+    metadata: 1.0,
+    provenance: 1.0,
+    classifier: 1.0,
+    claim_check: 1.0,
+  },
+  history: [
+    {
+      version: 1,
+      weights: {
+        metadata: 1.0,
+        provenance: 1.0,
+        classifier: 1.0,
+        claim_check: 1.0,
+      },
+      reason: "initial_default_v1",
+      created_at: null,
+    },
+  ],
+};
 
 export const EMPTY_STATS: DashboardStats = {
   total_posts: 0,
@@ -32,6 +56,7 @@ export const EMPTY_DASHBOARD_STATE: DashboardDataState = {
   queue: [],
   campaigns: [],
   provenance: { nodes: [], edges: [] },
+  toolWeights: DEFAULT_TOOL_WEIGHTS,
 };
 
 const MAX_POSTS = 160;
