@@ -129,5 +129,10 @@ async def seed_default_tool_weights(db: AsyncDatabase | None = None) -> None:
 async def close() -> None:
     global _client
     if _client is not None:
-        await _client.close()
+        client = _client
         _client = None
+        try:
+            await client.close()
+        except RuntimeError:
+            # Safe teardown if client was initialized on an already-closed event loop
+            pass

@@ -4,7 +4,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -17,9 +17,37 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    # App
+    # App & API (Phase 6)
     app_name: str = "Xpose"
     log_level: str = "INFO"
+    cors_origins: list[str] = Field(
+        default_factory=lambda: [
+            "http://localhost:5173",
+            "http://127.0.0.1:5173",
+        ]
+    )
+    sse_poll_interval_s: float = Field(default=0.75, gt=0.05, le=30.0)
+    sse_heartbeat_s: float = Field(default=5.0, gt=0.2, le=60.0)
+
+    @field_validator("cors_origins", mode="before")
+    @classmethod
+    def _parse_and_validate_cors_origins(cls, value: object) -> list[str]:
+        if isinstance(value, str):
+            raw = value.strip()
+            if raw.startswith("["):
+                import json
+
+                parsed = json.loads(raw)
+                items = [str(item).strip() for item in parsed if str(item).strip()]
+            else:
+                items = [part.strip() for part in raw.split(",") if part.strip()]
+        elif isinstance(value, (list, tuple, set)):
+            items = [str(item).strip() for item in value if str(item).strip()]
+        else:
+            raise ValueError("cors_origins must be a list of origin URLs or comma-separated string")
+        if "*" in items:
+            raise ValueError("Wildcard '*' is not permitted in cors_origins")
+        return items
 
     # MongoDB
     mongo_uri: str = "mongodb://localhost:27017"

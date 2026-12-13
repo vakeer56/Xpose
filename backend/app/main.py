@@ -7,9 +7,10 @@ import logging
 from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 
-from app import db, orchestrator, watcher
-from app.config import get_settings
+from app import api, db, orchestrator, watcher
+from app.config import Settings, get_settings
 from app.models import HealthResponse
 from app.triage import TriageConfig
 
@@ -67,13 +68,27 @@ async def lifespan(app: FastAPI):
         await db.close()
 
 
-app = FastAPI(title="Xpose", version="0.1.0", lifespan=lifespan)
-
-
-@app.get("/health", response_model=HealthResponse)
-async def health() -> HealthResponse:
-    return HealthResponse(
-        status="ok",
-        db="ok" if await db.ping() else "unavailable",
-        llm_provider=get_settings().llm_provider,
+def create_app(settings: Settings | None = None) -> FastAPI:
+    cfg = settings or get_settings()
+    application = FastAPI(title="Xpose", version="0.1.0", lifespan=lifespan)
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=cfg.cors_origins,
+        allow_credentials=False,
+        allow_methods=["GET", "HEAD", "OPTIONS"],
+        allow_headers=["Accept", "Content-Type", "Cache-Control", "Last-Event-ID"],
     )
+    application.include_router(api.router)
+
+    @application.get("/health", response_model=HealthResponse)
+    async def health() -> HealthResponse:
+        return HealthResponse(
+            status="ok",
+            db="ok" if await db.ping() else "unavailable",
+            llm_provider=get_settings().llm_provider,
+        )
+
+    return application
+
+
+app = create_app()

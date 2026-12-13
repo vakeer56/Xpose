@@ -109,7 +109,7 @@ def test_all_app_modules_import():
     import importlib
 
     for name in [
-        "app.main", "app.config", "app.db", "app.models", "app.llm",
+        "app.main", "app.api", "app.config", "app.db", "app.models", "app.llm",
         "app.watcher", "app.triage", "app.orchestrator", "app.verdict", "app.campaign",
         "simulator.run", "simulator.manifest", "scripts.validate_manifest", "app.tools.metadata", "app.tools.provenance",
         "app.tools.classifier", "app.tools.claim_check",
